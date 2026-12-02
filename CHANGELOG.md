@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- chore: update github.com/bborbe/argument/v2 to v2.13.14, github.com/bborbe/http to v1.28.3, github.com/bborbe/time to v1.27.31, github.com/onsi/ginkgo/v2 to v2.35.0
+
 ## v0.60.6
 
 - docs: move the launchd log from `/tmp/claude-code-router.log` to `~/Library/Logs/claude-code-router/router.log` (0600 via plist `Umask`), document the `bootout`/`bootstrap` reload for plist changes, and add `newsyslog` rotation with a SIGTERM restart
