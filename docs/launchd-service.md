@@ -75,6 +75,7 @@ mkdir -m 0700 -p ~/Library/Logs/claude-code-router
 - Logs go to `~/Library/Logs/`, the macOS location for per-user logs. Never `/tmp`: it is cleared at boot, so the log of a crash is gone exactly when you need it.
 - Both keys point at **one** file. The router runs with `-logtostderr` and writes nothing to stdout, so a separate stdout file would stay empty forever.
 - `Umask` `63` (octal `077`) makes launchd create `router.log` as `0600`. The log contains request and response bodies — it must not be world-readable. `Umask` only applies when launchd *creates* the file, so an existing file keeps its old mode; delete it before the reload.
+- Upgrading from the old `/tmp/claude-code-router.log` setup: after the reload, delete that file (`rm /tmp/claude-code-router.log`). It is world-readable and holds request bodies.
 
 - Replace the binary path with the output of `command -v claude-code-router`.
 - Replace `/Users/YOUR_USER/.claude-code-router/config.yaml` with your actual home path — `launchd does NOT expand ~`, so absolute paths everywhere.
@@ -142,11 +143,24 @@ tail -F ~/Library/Logs/claude-code-router/router.log
 
 launchd never rotates `StandardErrorPath`. Use the system `newsyslog`, which already runs hourly via `com.apple.newsyslog`. macOS `newsyslog` rotates by **renaming** (no copy-truncate), and the router keeps writing to the renamed file until it reopens — so the rotation must also restart the router. Signal `15` (SIGTERM) does that: the process exits and `KeepAlive` starts a fresh one, which opens a new `router.log`. Each rotation drops the requests in flight at that moment.
 
-Write the router's pid where `newsyslog` can find it — in the launcher script, immediately before the `exec` (`$$` survives the `exec`):
+`newsyslog` needs the router's pid in a file. The §1 plist runs the binary directly, which writes no pidfile, so rotation needs a small launcher script in front of it. Create `~/.local/bin/claude-code-router.sh` (`$$` survives the `exec`, so the pidfile holds the router's own pid):
 
 ```bash
+#!/bin/bash
+set -euo pipefail
 echo $$ > "$HOME/Library/Logs/claude-code-router/router.pid"
-exec /path/to/claude-code-router "$@"
+exec /Users/YOUR_USER/go/bin/claude-code-router "$@"
+```
+
+```bash
+chmod 0755 ~/.local/bin/claude-code-router.sh
+```
+
+Then point the plist at the script: replace the first `ProgramArguments` entry (`/Users/YOUR_USER/go/bin/claude-code-router`) with `/Users/YOUR_USER/.local/bin/claude-code-router.sh`, keep the other arguments, and apply it with the bootout + bootstrap reload from §2. Confirm the pidfile matches the running process:
+
+```bash
+cat ~/Library/Logs/claude-code-router/router.pid
+launchctl print gui/$(id -u)/de.bborbe.claude-code-router | grep -E '^\s+pid ='
 ```
 
 Install the rotation rule (needs root) — rotate at 10 MB, keep 5, gzip:
