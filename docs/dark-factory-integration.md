@@ -12,7 +12,7 @@ Without this integration, the operator maintains the same MiniMax / DeepSeek / O
 Two side effects:
 
 1. Token rotation = edit two files.
-2. Container `/v1/messages` requests never appear in `/tmp/claude-code-router.log`; only the upstream provider's own dashboard shows them. Diagnosing a container's "which model did it actually use" requires checking the container log, not the unified router log.
+2. Container `/v1/messages` requests never appear in `~/Library/Logs/claude-code-router/router.log`; only the upstream provider's own dashboard shows them. Diagnosing a container's "which model did it actually use" requires checking the container log, not the unified router log.
 
 With this integration, the container sets `ANTHROPIC_BASE_URL=http://host.docker.internal:8788` and the router does the rest — tokens, alias resolution, glob routing, fallback all stay on the host.
 
@@ -131,7 +131,7 @@ ANTHROPIC_BASE_URL=http://host.docker.internal:8788 \
 #   what model are you?
 
 # 4. On the HOST, tail the router log
-tail /tmp/claude-code-router.log
+tail ~/Library/Logs/claude-code-router/router.log
 # Expected lines:
 #   [alias] m3 -> MiniMax-M3-highspeed
 #   [route] model="MiniMax-M3-highspeed" matched "MiniMax-*"
@@ -146,7 +146,7 @@ dark-factory daemon --set hideGit=true --set autoRelease=false &
 # Drop a small prompt into prompts/
 dark-factory prompt approve <prompt-name>
 # Watch the host's router log:
-tail -f /tmp/claude-code-router.log
+tail -F ~/Library/Logs/claude-code-router/router.log
 # Same [alias] / [route] / [req] lines should appear for the container's requests.
 ```
 
