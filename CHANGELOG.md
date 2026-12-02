@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.60.7
 
 - chore: update github.com/bborbe/argument/v2 to v2.13.14, github.com/bborbe/http to v1.28.3, github.com/bborbe/time to v1.27.31, github.com/onsi/ginkgo/v2 to v2.35.0
 
