@@ -55,14 +55,26 @@ Create `~/Library/LaunchAgents/de.bborbe.claude-code-router.plist`:
     <key>KeepAlive</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>/tmp/claude-code-router.log</string>
+    <string>/Users/YOUR_USER/Library/Logs/claude-code-router/router.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/claude-code-router.log</string>
+    <string>/Users/YOUR_USER/Library/Logs/claude-code-router/router.log</string>
+    <key>Umask</key>
+    <integer>63</integer>
 </dict>
 </plist>
 ```
 
+Create the log directory before bootstrapping — launchd does not create it:
+
+```bash
+mkdir -m 0700 -p ~/Library/Logs/claude-code-router
+```
+
 **Important:**
+
+- Logs go to `~/Library/Logs/`, the macOS location for per-user logs. Never `/tmp`: it is cleared at boot, so the log of a crash is gone exactly when you need it.
+- Both keys point at **one** file. The router runs with `-logtostderr` and writes nothing to stdout, so a separate stdout file would stay empty forever.
+- `Umask` `63` (octal `077`) makes launchd create `router.log` as `0600`. The log contains request and response bodies — it must not be world-readable. `Umask` only applies when launchd *creates* the file, so an existing file keeps its old mode; delete it before the reload.
 
 - Replace the binary path with the output of `command -v claude-code-router`.
 - Replace `/Users/YOUR_USER/.claude-code-router/config.yaml` with your actual home path — `launchd does NOT expand ~`, so absolute paths everywhere.
@@ -82,10 +94,18 @@ Stop:
 launchctl bootout gui/$(id -u)/de.bborbe.claude-code-router
 ```
 
-Restart (after changing the plist or upgrading the binary):
+Restart (after upgrading the binary):
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/de.bborbe.claude-code-router
+```
+
+Reload (after changing the plist). `kickstart -k` restarts the process but keeps launchd's cached job definition, so plist edits — log paths, `Umask`, arguments — only take effect after a `bootout` + `bootstrap`. Wait for the bootout to finish before bootstrapping: running `bootstrap` immediately can fail with `Bootstrap failed: 5: Input/output error`, which leaves the service **unloaded** and the router down.
+
+```bash
+launchctl bootout gui/$(id -u)/de.bborbe.claude-code-router
+while launchctl print gui/$(id -u)/de.bborbe.claude-code-router >/dev/null 2>&1; do sleep 1; done
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.bborbe.claude-code-router.plist
 ```
 
 ## 3. Verify the service is running
@@ -112,11 +132,38 @@ curl http://127.0.0.1:8788/healthz
 
 Expected response: `OK` (HTTP 200).
 
-Tail logs:
+Tail logs (`-F`, not `-f`: it follows `router.log` across a rotation instead of staying on the renamed file):
 
 ```bash
-tail -f /tmp/claude-code-router.log
+tail -F ~/Library/Logs/claude-code-router/router.log
 ```
+
+## 3a. Rotate the log
+
+launchd never rotates `StandardErrorPath`. Use the system `newsyslog`, which already runs hourly via `com.apple.newsyslog`. macOS `newsyslog` rotates by **renaming** (no copy-truncate), and the router keeps writing to the renamed file until it reopens — so the rotation must also restart the router. Signal `15` (SIGTERM) does that: the process exits and `KeepAlive` starts a fresh one, which opens a new `router.log`. Each rotation drops the requests in flight at that moment.
+
+Write the router's pid where `newsyslog` can find it — in the launcher script, immediately before the `exec` (`$$` survives the `exec`):
+
+```bash
+echo $$ > "$HOME/Library/Logs/claude-code-router/router.pid"
+exec /path/to/claude-code-router "$@"
+```
+
+Install the rotation rule (needs root) — rotate at 10 MB, keep 5, gzip:
+
+```bash
+echo '/Users/YOUR_USER/Library/Logs/claude-code-router/router.log YOUR_USER:staff 0600 5 10240 * Z /Users/YOUR_USER/Library/Logs/claude-code-router/router.pid 15' \
+  | sudo tee /etc/newsyslog.d/claude-code-router.conf
+```
+
+Verify the default run picks it up (dry run, no `-f`):
+
+```bash
+sudo newsyslog -n -v | grep claude-code-router
+# .../router.log <5Z>: size (Kb): 4 [10240] --> skipping
+```
+
+Do not switch to glog's own `-log_dir` rotation instead: glog never deletes rotated files, so the total size stays unbounded.
 
 ## 4. Set up `clauder` to route Claude Code through the router
 
@@ -181,7 +228,7 @@ git -C ~/Documents/workspaces/claude-code-router checkout master   # return mast
 
 ### Service keeps restarting (non-zero exit in `launchctl print`)
 
-Check `/tmp/claude-code-router.log`. Common causes:
+Check `~/Library/Logs/claude-code-router/router.log`. Common causes:
 
 - wrong binary path in plist (use the absolute path from `command -v claude-code-router`)
 - port 8788 already in use (`lsof -i :8788`)
@@ -191,7 +238,7 @@ Check `/tmp/claude-code-router.log`. Common causes:
 The service may have crashed at startup. Inspect the log:
 
 ```bash
-tail -n 50 /tmp/claude-code-router.log
+tail -n 50 ~/Library/Logs/claude-code-router/router.log
 ```
 
 ### Port 8788 already in use
@@ -213,7 +260,7 @@ The shell function isn't loaded. Either open a new terminal or `source ~/.zshrc`
 Claude Code surfaces *any* upstream 413 with this client-side wording referencing the Anthropic ceiling — but the cap that fired might be the router's, not Anthropic's. Check the router log for the actual limit:
 
 ```bash
-grep "request body too large" /tmp/claude-code-router.log | tail -5
+grep "request body too large" ~/Library/Logs/claude-code-router/router.log | tail -5
 ```
 
 A line like `limit=33554432 bytes` (32 MB) means you genuinely hit the Anthropic ceiling — split the session. Any smaller `limit=` value means the router's `MaxRequestBodyBytes` constant is tighter than the API; either bump it in `pkg/handler/model-router.go` and ship a release, or hotfix locally per §6.
