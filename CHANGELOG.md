@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.60.6
 
 - docs: move the launchd log from `/tmp/claude-code-router.log` to `~/Library/Logs/claude-code-router/router.log` (0600 via plist `Umask`), document the `bootout`/`bootstrap` reload for plist changes, and add `newsyslog` rotation with a SIGTERM restart
 
