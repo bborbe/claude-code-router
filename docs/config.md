@@ -175,7 +175,7 @@ A short worked example: two Claude Code sessions with distinct `x-session-id` va
 
 ```yaml
 aliases:
-  codex: gpt-5.5
+  codex: gpt-5.6-terra
 providers:
   openai-codex:
     type: codex
@@ -196,7 +196,7 @@ It listens on `localhost:1455` (the redirect URI registered for the Codex client
 
 **Refresh.** The router re-reads the file and refreshes the access token against `https://auth.openai.com/oauth/token` when it is within 5 minutes of `expired`, then writes the new token back (unknown keys in the file are preserved). An expired file without a `refresh_token` answers `401 authentication_error` naming `codex-login`.
 
-**Errors and limits.** A non-200 from the backend keeps its status and becomes an Anthropic error body (`429` → `rate_limit_error`, `401`/`403` → `authentication_error`). Only `POST /v1/messages` is served; other paths (`/v1/messages/count_tokens`, `/v1/models`) answer `404` locally. `token:` and `default_token` do not apply to a codex provider. Models available to a free account (2026): `gpt-5.6-luna`, `gpt-5.6-terra`, `gpt-5.5`, `gpt-5.4-mini`.
+**Errors and limits.** A non-200 from the backend keeps its status and becomes an Anthropic error body (`429` → `rate_limit_error`, `401`/`403` → `authentication_error`). Only `POST /v1/messages` is served; other paths (`/v1/messages/count_tokens`, `/v1/models`) answer `404` locally. `token:` and `default_token` do not apply to a codex provider. Models accepted for a ChatGPT Plus account (verified 2026-12-03): `gpt-5.6-luna`, `gpt-5.6-terra`; `gpt-5.5`, `gpt-5.6`, `gpt-5.4-mini` and `gpt-5-codex` are rejected with "not supported when using Codex with a ChatGPT account".
 
 The translator is ported from [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (MIT); see `THIRD_PARTY_NOTICES.md`.
 
