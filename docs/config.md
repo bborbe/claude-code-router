@@ -37,8 +37,10 @@ trace: <bool>                         # optional; default false. When true, writ
 
 providers:
   <provider-key>:
-    upstream: <URL>                    # required; e.g. https://api.anthropic.com
+    upstream: <URL>                    # required (except type: codex); e.g. https://api.anthropic.com
     token: <string>                    # optional; if absent, client's Authorization header passes through
+    # type: codex                 # optional; translate to the ChatGPT Codex Responses API (see ## Codex provider). Absent = verbatim Anthropic forwarding.
+    # codexAuthFile: <path>       # required with type: codex; Codex OAuth credential JSON (see ## Codex provider)
     models:                            # filepath.Match glob patterns
       - "<pattern>"
       - ...
@@ -162,6 +164,41 @@ model_pools:
 - **Security.** A pool name is ordinary client input like any model string — it never widens access; resolution only selects among configured members and their providers' existing auth. The rewritten body carries only the member's configured concrete model — a client cannot inject an arbitrary model string via a pool name.
 
 A short worked example: two Claude Code sessions with distinct `x-session-id` values both send `model: coding` — the weighted ring hash pins each id to its own slot, so each session lands on its own member consistently (`deepseek-pool/deepseek-v4-flash` and `minimax-pool/MiniMax-2.7`), and each upstream log sees only its own model name in the body.
+
+## Codex provider
+
+`type: codex` serves Claude Code from a **ChatGPT (Codex) subscription**, free tier included, with no extra proxy. For a provider of this type the router:
+
+1. translates the Anthropic `/v1/messages` body into a Codex Responses request (system → instructions, messages → input items, tools → function tools, thinking budget → `reasoning.effort`);
+2. sends it to `<upstream>/responses` with `Authorization: Bearer <access_token>`, `Chatgpt-Account-Id`, `Originator: codex-tui`, a Codex CLI `User-Agent` and `session_id` (Claude Code's `X-Claude-Code-Session-Id`, so a conversation keeps one prompt cache);
+3. translates the Codex SSE reply back — Anthropic SSE when the client asked for `stream: true` (text, `tool_use` + `input_json_delta`, `thinking`), otherwise one Anthropic JSON message. The backend itself is always called streaming.
+
+```yaml
+aliases:
+  codex: gpt-6.2-sol
+providers:
+  openai-codex:
+    type: codex
+    codexAuthFile: ~/.config/claude-code-router/codex-auth.json
+    # upstream: https://chatgpt.com/backend-api/codex   # default when omitted
+    models:
+      - "gpt-*"
+```
+
+**Credential.** `codexAuthFile` names a JSON credential in CLIProxyAPI's `codex-*.json` format (`access_token`, `refresh_token`, `id_token`, `account_id`, `expired`, …), so an existing `~/.cli-proxy-api/codex-<id>-<email>-<plan>.json` works unchanged. Create a fresh one with the PKCE browser login:
+
+```bash
+claude-code-router codex-login                       # writes ~/.config/claude-code-router/codex-auth.json
+claude-code-router codex-login -auth-file <path>     # explicit path
+```
+
+It listens on `localhost:1455` (the redirect URI registered for the Codex client id), opens the OpenAI authorize page and writes the token file with mode 0600.
+
+**Refresh.** The router re-reads the file and refreshes the access token against `https://auth.openai.com/oauth/token` when it is within 5 minutes of `expired`, then writes the new token back (unknown keys in the file are preserved). Every provider and config reload naming the same file shares one credential source, so refreshes of the rotating refresh token never race; a refresh that finds the file already renewed on disk uses it instead. An upstream `401`/`403` drops the cached token so the next request re-reads or refreshes it. Credential failures answer `401 authentication_error` with the fixed message `codex credentials unavailable; see router log` — details (an expired file without a `refresh_token` needs `codex-login`) are logged server-side only.
+
+**Errors and limits.** A non-200 from the backend keeps its status and becomes an Anthropic error body (`429` → `rate_limit_error`, `401`/`403` → `authentication_error`). Only `POST /v1/messages` is served; other paths (`/v1/messages/count_tokens`, `/v1/models`) answer `404` locally. `token:` and `default_token` do not apply to a codex provider. Models accepted for a ChatGPT Plus account (verified 2026-12-03): `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`. Un-suffixed names (`gpt-6.2`, `gpt-6`, `gpt-5.5`) and `*-codex` names are rejected with "not supported when using Codex with a ChatGPT account".
+
+The translator is ported from [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (MIT); see `THIRD_PARTY_NOTICES.md`.
 
 ## Requires leading system
 

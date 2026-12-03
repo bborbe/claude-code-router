@@ -28,6 +28,8 @@ import (
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	yaml "gopkg.in/yaml.v3"
+
+	"github.com/bborbe/claude-code-router/pkg/codex"
 )
 
 // Config is the parsed YAML root.
@@ -153,6 +155,16 @@ type AuthConfig struct {
 
 // Provider describes one upstream LLM API.
 type Provider struct {
+	// Type selects the wire protocol. Empty (the default) forwards
+	// Anthropic /v1/messages verbatim. ProviderTypeCodex translates each
+	// request to the ChatGPT Codex Responses API and the reply back, and
+	// authenticates with the OAuth credential in CodexAuthFile.
+	Type string `yaml:"type,omitempty"`
+	// CodexAuthFile is the path of the Codex OAuth credential JSON
+	// (written by `claude-code-router codex-login`, or an existing
+	// CLIProxyAPI ~/.cli-proxy-api/codex-*.json). Required when Type is
+	// ProviderTypeCodex; a leading ~ expands to the home directory.
+	CodexAuthFile string `yaml:"codexAuthFile,omitempty"`
 	// Upstream is the base URL, e.g. https://api.anthropic.com.
 	Upstream string `yaml:"upstream"`
 	// Token, if set, replaces the client's Authorization header with
@@ -527,7 +539,7 @@ type ModelPoolMember struct {
 // reference in the file text is then resolved against the process
 // environment (see expandEnvRefs) before the YAML is parsed.
 func Load(ctx context.Context, rawPath string) (*Config, error) {
-	expanded, err := expandTilde(rawPath)
+	expanded, err := ExpandTilde(rawPath)
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "expand path %q", rawPath)
 	}
@@ -685,6 +697,12 @@ func (c *Config) normalizeUpstreams(ctx context.Context) error {
 			return ctx.Err()
 		default:
 		}
+		if err := prov.validateType(ctx, name); err != nil {
+			return err
+		}
+		if prov.Type == ProviderTypeCodex && prov.Upstream == "" && len(prov.Upstreams) == 0 {
+			prov.Upstream = codex.DefaultUpstream
+		}
 		if prov.Upstream != "" && len(prov.Upstreams) > 0 {
 			return errors.New(ctx, fmt.Sprintf(
 				"provider %q: specify either `upstream` or `upstreams`, not both",
@@ -727,6 +745,33 @@ func (c *Config) normalizeUpstreams(ctx context.Context) error {
 		c.Providers[name] = prov
 	}
 	return nil
+}
+
+// ProviderTypeCodex is the Provider.Type value for the ChatGPT Codex
+// Responses backend.
+const ProviderTypeCodex = "codex"
+
+func (p Provider) validateType(ctx context.Context, name string) error {
+	switch p.Type {
+	case "":
+		if p.CodexAuthFile != "" {
+			return errors.New(ctx, fmt.Sprintf(
+				"provider %q: codexAuthFile requires type: %s", name, ProviderTypeCodex,
+			))
+		}
+		return nil
+	case ProviderTypeCodex:
+		if p.CodexAuthFile == "" {
+			return errors.New(ctx, fmt.Sprintf(
+				"provider %q: type %s requires codexAuthFile", name, ProviderTypeCodex,
+			))
+		}
+		return nil
+	default:
+		return errors.New(ctx, fmt.Sprintf(
+			"provider %q: unknown type %q (supported: %q)", name, p.Type, ProviderTypeCodex,
+		))
+	}
 }
 
 // UpstreamList returns the pool of upstreams this provider routes to:
@@ -1030,7 +1075,8 @@ func resolveEnvRef(ctx context.Context, data []byte, i int) (string, int, error)
 	return value, j + 1, nil
 }
 
-func expandTilde(p string) (string, error) {
+// ExpandTilde expands a leading ~ in p to the user's home directory.
+func ExpandTilde(p string) (string, error) {
 	if !strings.HasPrefix(p, "~/") && p != "~" {
 		return p, nil
 	}

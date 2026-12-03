@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/bborbe/claude-code-router/pkg"
+	"github.com/bborbe/claude-code-router/pkg/codex"
 	"github.com/bborbe/claude-code-router/pkg/handler"
 	"github.com/bborbe/claude-code-router/pkg/reloader"
 )
@@ -500,6 +501,10 @@ func buildUpstreamMembers(
 	hostLimiters map[string]*handler.HostLimiter,
 ) ([]handler.UpstreamMember, []int, []func() int, []func() int, error) {
 	upstreams := prov.UpstreamList()
+	codexTokens, err := createCodexTokenSource(ctx, name, prov)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	members := make([]handler.UpstreamMember, 0, len(upstreams))
 	caps := make([]int, 0, len(upstreams))
 	inflights := make([]func() int, 0, len(upstreams))
@@ -536,17 +541,7 @@ func buildUpstreamMembers(
 		// override key). With logging outer the line would show the client's
 		// pre-swap header instead. An empty token returns the logging transport
 		// unchanged (passthrough), identical to today's no-op wiring.
-		transport := handler.NewAuthSwapTransport(
-			handler.NewLoggingRoundTripper(
-				handler.DefaultProxyTransport(),
-				liblog.SamplerList{
-					liblog.NewSampleTime(time.Second),
-					liblog.NewSamplerGlogLevel(5),
-				},
-				libtime.NewCurrentDateTime(),
-			),
-			token,
-		)
+		transport := buildMemberTransport(upstream, token, codexTokens)
 		proxy := handler.NewAnthropicProxyHandler(upstream, transport)
 		memberHandler := handler.NewConcurrencyLimiter(
 			proxy,
@@ -585,6 +580,54 @@ func buildUpstreamMembers(
 		})
 	}
 	return members, caps, inflights, queueds, nil
+}
+
+// buildMemberTransport returns one upstream member's outbound transport:
+// the logging roundtripper wrapped by the auth swap, or — for a codex
+// provider — by the Codex transport, which owns auth (OAuth bearer +
+// account headers) and the Anthropic<->Responses translation itself, so no
+// auth-swap wrapper and no provider token apply.
+func buildMemberTransport(
+	upstream *url.URL,
+	token string,
+	codexTokens codex.TokenSource,
+) http.RoundTripper {
+	logging := handler.NewLoggingRoundTripper(
+		handler.DefaultProxyTransport(),
+		liblog.SamplerList{
+			liblog.NewSampleTime(time.Second),
+			liblog.NewSamplerGlogLevel(5),
+		},
+		libtime.NewCurrentDateTime(),
+	)
+	if codexTokens != nil {
+		return codex.NewTransport(logging, upstream, codexTokens)
+	}
+	return handler.NewAuthSwapTransport(logging, token)
+}
+
+// createCodexTokenSource returns the shared Codex credential source for a
+// `type: codex` provider, nil for every other provider. The source is
+// process-wide per expanded credential path, so providers and SIGHUP
+// reloads naming the same file serialize their refreshes on one lock.
+func createCodexTokenSource(
+	ctx context.Context,
+	name string,
+	prov pkg.Provider,
+) (codex.TokenSource, error) {
+	if prov.Type != pkg.ProviderTypeCodex {
+		return nil, nil
+	}
+	path, err := pkg.ExpandTilde(prov.CodexAuthFile)
+	if err != nil {
+		return nil, errors.Wrapf(ctx, err, "provider %q: expand codexAuthFile", name)
+	}
+	now := libtime.NewCurrentDateTime()
+	return codex.SharedFileTokenSource(
+		path,
+		codex.NewOAuthClient(&http.Client{Timeout: 30 * time.Second}, codex.TokenURL, now),
+		now,
+	), nil
 }
 
 // memberCounters returns a member handler's in-flight and queued counter

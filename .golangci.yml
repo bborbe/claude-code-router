@@ -84,6 +84,11 @@ linters:
               skipBlankLines: false
               skipComments: false
   exclusions:
+    paths:
+      # Code ported verbatim from CLIProxyAPI (MIT); kept close to upstream
+      # so future syncs stay diffable. See THIRD_PARTY_NOTICES.md.
+      - pkg/codex/claude/
+      - pkg/codex/internal/
     presets:
       - comments
       - std-error-handling
