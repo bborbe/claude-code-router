@@ -175,7 +175,7 @@ A short worked example: two Claude Code sessions with distinct `x-session-id` va
 
 ```yaml
 aliases:
-  codex: gpt-6.2-astra
+  codex: gpt-6.2-sol
 providers:
   openai-codex:
     type: codex
