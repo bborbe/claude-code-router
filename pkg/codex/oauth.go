@@ -144,9 +144,10 @@ func (o *oauthClient) post(ctx context.Context, form url.Values) (*TokenStorage,
 		return nil, errors.Wrapf(ctx, err, "read token response")
 	}
 	if resp.StatusCode != http.StatusOK {
-		// A non-200 body is an OAuth error object (error + description),
-		// never a token.
-		return nil, errors.Errorf(ctx, "token endpoint status %d: %s", resp.StatusCode, body)
+		// Never embed the raw body: only the OAuth error fields are surfaced.
+		return nil, errors.Errorf(
+			ctx, "token endpoint status %d: %s", resp.StatusCode, oauthErrorSummary(body),
+		)
 	}
 	var tr tokenResponse
 	if err := json.Unmarshal(body, &tr); err != nil {
@@ -205,4 +206,39 @@ func ParseIDToken(ctx context.Context, token string) (*IDTokenClaims, error) {
 		return nil, errors.Wrapf(ctx, err, "unmarshal JWT claims")
 	}
 	return &claims, nil
+}
+
+// maxOAuthErrorLen caps the token-endpoint error text carried in an error.
+const maxOAuthErrorLen = 200
+
+// oauthErrorSummary extracts only the error code and description from a
+// token-endpoint error body — the flat OAuth `error`/`error_description`
+// shape or the nested `error.code`/`error.message` shape — capped at
+// maxOAuthErrorLen bytes. Anything else in the body is dropped.
+func oauthErrorSummary(body []byte) string {
+	var flat struct {
+		Error            json.RawMessage `json:"error"`
+		ErrorDescription string          `json:"error_description"`
+	}
+	if err := json.Unmarshal(body, &flat); err != nil {
+		return "unparseable error body"
+	}
+	var code, desc string
+	var nested struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(flat.Error, &code); err == nil {
+		desc = flat.ErrorDescription
+	} else if err := json.Unmarshal(flat.Error, &nested); err == nil {
+		code, desc = nested.Code, nested.Message
+	}
+	out := strings.TrimSpace(code + " " + desc)
+	if out == "" {
+		return "no error details"
+	}
+	if len(out) > maxOAuthErrorLen {
+		out = out[:maxOAuthErrorLen]
+	}
+	return out
 }

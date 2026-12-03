@@ -105,6 +105,136 @@ var _ = Describe("Token", func() {
 		Expect(err).To(MatchError(ContainSubstring("codex-login")))
 	})
 
+	It("returns and caches the refreshed token when persisting it fails", func() {
+		writeCLIProxyFile(now.Add(time.Minute))
+		client := &mocks.CodexOAuthClient{}
+		client.RefreshReturns(&codex.TokenStorage{
+			AccessToken: "new-at", RefreshToken: "new-rt", Type: "codex",
+			Expire: now.Add(time.Hour).Format(time.RFC3339),
+		}, nil)
+		src := codex.NewFileTokenSource(path, client, fixedNow(now))
+		Expect(os.Chmod(dir, 0o500)).To(Succeed())
+		DeferCleanup(func() { _ = os.Chmod(dir, 0o700) })
+		creds, err := src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("new-at"))
+		creds, err = src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("new-at"))
+		Expect(client.RefreshCallCount()).To(Equal(1))
+	})
+
+	It("refreshes under a detached context so a cancelled caller does not abort it", func() {
+		writeCLIProxyFile(now.Add(time.Minute))
+		client := &mocks.CodexOAuthClient{}
+		client.RefreshStub = func(rctx context.Context, _ string) (*codex.TokenStorage, error) {
+			Expect(rctx.Err()).NotTo(HaveOccurred())
+			_, hasDeadline := rctx.Deadline()
+			Expect(hasDeadline).To(BeTrue())
+			return &codex.TokenStorage{
+				AccessToken: "new-at", RefreshToken: "new-rt",
+				Expire: now.Add(time.Hour).Format(time.RFC3339),
+			}, nil
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		creds, err := codex.NewFileTokenSource(path, client, fixedNow(now)).Credentials(cancelled)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("new-at"))
+	})
+
+	It("shares one source per credential path", func() {
+		a := codex.SharedFileTokenSource(path, &mocks.CodexOAuthClient{}, fixedNow(now))
+		b := codex.SharedFileTokenSource(
+			filepath.Join(dir, ".", filepath.Base(path)), &mocks.CodexOAuthClient{}, fixedNow(now),
+		)
+		c := codex.SharedFileTokenSource(filepath.Join(dir, "other.json"),
+			&mocks.CodexOAuthClient{}, fixedNow(now))
+		Expect(a).To(BeIdenticalTo(b))
+		Expect(a).NotTo(BeIdenticalTo(c))
+	})
+
+	It("skips the refresh when the file was already renewed on disk", func() {
+		writeCLIProxyFile(now.Add(time.Hour))
+		client := &mocks.CodexOAuthClient{}
+		src := codex.NewFileTokenSource(path, client, fixedNow(now.Add(58*time.Minute)))
+		// Cached token is due; another process renews the file meanwhile.
+		Expect(codex.WriteTokenFile(ctx, path, &codex.TokenStorage{
+			AccessToken: "other-at", RefreshToken: "other-rt", AccountID: "acct-1",
+			Expire: now.Add(3 * time.Hour).Format(time.RFC3339),
+		})).To(Succeed())
+		creds, err := src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("other-at"))
+		Expect(client.RefreshCallCount()).To(Equal(0))
+	})
+
+	It("serializes concurrent refreshes on a shared source into one call", func() {
+		writeCLIProxyFile(now.Add(time.Minute))
+		client := &mocks.CodexOAuthClient{}
+		client.RefreshReturns(&codex.TokenStorage{
+			AccessToken: "new-at", RefreshToken: "new-rt",
+			Expire: now.Add(time.Hour).Format(time.RFC3339),
+		}, nil)
+		done := make(chan string, 8)
+		for i := 0; i < 8; i++ {
+			go func() {
+				defer GinkgoRecover()
+				creds, err := codex.SharedFileTokenSource(path, client, fixedNow(now)).
+					Credentials(ctx)
+				Expect(err).NotTo(HaveOccurred())
+				done <- creds.AccessToken
+			}()
+		}
+		for i := 0; i < 8; i++ {
+			Eventually(done).Should(Receive(Equal("new-at")))
+		}
+		Expect(client.RefreshCallCount()).To(Equal(1))
+	})
+
+	It("re-reads the file after Invalidate and refreshes only when it is unchanged", func() {
+		writeCLIProxyFile(now.Add(time.Hour))
+		client := &mocks.CodexOAuthClient{}
+		client.RefreshReturns(&codex.TokenStorage{
+			AccessToken: "new-at", RefreshToken: "new-rt",
+			Expire: now.Add(time.Hour).Format(time.RFC3339),
+		}, nil)
+		src := codex.NewFileTokenSource(path, client, fixedNow(now))
+		_, err := src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		src.Invalidate()
+		creds, err := src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("new-at"))
+		Expect(client.RefreshCallCount()).To(Equal(1))
+
+		// Renewed on disk by someone else after a second rejection: no refresh.
+		src.Invalidate()
+		Expect(codex.WriteTokenFile(ctx, path, &codex.TokenStorage{
+			AccessToken: "disk-at", RefreshToken: "disk-rt",
+			Expire: now.Add(2 * time.Hour).Format(time.RFC3339),
+		})).To(Succeed())
+		creds, err = src.Credentials(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(creds.AccessToken).To(Equal("disk-at"))
+		Expect(client.RefreshCallCount()).To(Equal(1))
+	})
+
+	It("surfaces only the OAuth error fields of a failed token call", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(
+				w,
+				`{"error":"invalid_grant","error_description":"refresh token reused","secret":"leak-me"}`,
+			)
+		}))
+		defer server.Close()
+		_, err := codex.NewOAuthClient(server.Client(), server.URL, fixedNow(now)).
+			Refresh(ctx, "rt")
+		Expect(err).To(MatchError(ContainSubstring("invalid_grant refresh token reused")))
+		Expect(err.Error()).NotTo(ContainSubstring("leak-me"))
+	})
+
 	Describe("OAuthClient", func() {
 		var (
 			server *httptest.Server

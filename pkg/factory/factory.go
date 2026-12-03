@@ -607,8 +607,9 @@ func buildMemberTransport(
 }
 
 // createCodexTokenSource returns the shared Codex credential source for a
-// `type: codex` provider, nil for every other provider. One source per
-// provider keeps refreshes serialized across its upstream members.
+// `type: codex` provider, nil for every other provider. The source is
+// process-wide per expanded credential path, so providers and SIGHUP
+// reloads naming the same file serialize their refreshes on one lock.
 func createCodexTokenSource(
 	ctx context.Context,
 	name string,
@@ -622,7 +623,7 @@ func createCodexTokenSource(
 		return nil, errors.Wrapf(ctx, err, "provider %q: expand codexAuthFile", name)
 	}
 	now := libtime.NewCurrentDateTime()
-	return codex.NewFileTokenSource(
+	return codex.SharedFileTokenSource(
 		path,
 		codex.NewOAuthClient(&http.Client{Timeout: 30 * time.Second}, codex.TokenURL, now),
 		now,

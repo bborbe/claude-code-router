@@ -7,6 +7,7 @@ package codex_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -178,5 +179,37 @@ var _ = Describe("Transport", func() {
 		defer resp.Body.Close()
 		Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized))
 		Expect(gotReq).To(BeNil())
+	})
+
+	It("invalidates the cached token on an upstream 401 or 403", func() {
+		for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			status = code
+			reply = `{"error":{"message":"token revoked"}}`
+			resp := send("/v1/messages",
+				`{"model":"gpt-5.5","messages":[{"role":"user","content":"ping"}]}`)
+			_ = resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(code))
+		}
+		Expect(tokens.InvalidateCallCount()).To(Equal(2))
+	})
+
+	It("does not invalidate the token on other upstream errors", func() {
+		status = http.StatusTooManyRequests
+		reply = `{"error":{"message":"slow down"}}`
+		resp := send("/v1/messages",
+			`{"model":"gpt-5.5","messages":[{"role":"user","content":"ping"}]}`)
+		_ = resp.Body.Close()
+		Expect(tokens.InvalidateCallCount()).To(Equal(0))
+	})
+
+	It("keeps file paths out of the client-facing credential error", func() {
+		tokens.CredentialsReturns(codex.Credentials{}, errors.New("read /secret/path/codex.json"))
+		resp := send("/v1/messages",
+			`{"model":"gpt-5.5","messages":[{"role":"user","content":"x"}]}`)
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		Expect(ojson.GetBytesNoCopy(body, "error.type").String()).To(Equal("authentication_error"))
+		Expect(ojson.GetBytesNoCopy(body, "error.message").String()).
+			To(Equal("codex credentials unavailable; see router log"))
 	})
 })

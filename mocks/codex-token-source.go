@@ -22,6 +22,10 @@ type CodexTokenSource struct {
 		result1 codex.Credentials
 		result2 error
 	}
+	InvalidateStub        func()
+	invalidateMutex       sync.RWMutex
+	invalidateArgsForCall []struct {
+	}
 	invocations      map[string][][]interface{}
 	invocationsMutex sync.RWMutex
 }
@@ -88,6 +92,30 @@ func (fake *CodexTokenSource) CredentialsReturnsOnCall(i int, result1 codex.Cred
 		result1 codex.Credentials
 		result2 error
 	}{result1, result2}
+}
+
+func (fake *CodexTokenSource) Invalidate() {
+	fake.invalidateMutex.Lock()
+	fake.invalidateArgsForCall = append(fake.invalidateArgsForCall, struct {
+	}{})
+	stub := fake.InvalidateStub
+	fake.recordInvocation("Invalidate", []interface{}{})
+	fake.invalidateMutex.Unlock()
+	if stub != nil {
+		fake.InvalidateStub()
+	}
+}
+
+func (fake *CodexTokenSource) InvalidateCallCount() int {
+	fake.invalidateMutex.RLock()
+	defer fake.invalidateMutex.RUnlock()
+	return len(fake.invalidateArgsForCall)
+}
+
+func (fake *CodexTokenSource) InvalidateCalls(stub func()) {
+	fake.invalidateMutex.Lock()
+	defer fake.invalidateMutex.Unlock()
+	fake.InvalidateStub = stub
 }
 
 func (fake *CodexTokenSource) Invocations() map[string][][]interface{} {

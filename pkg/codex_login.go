@@ -42,7 +42,7 @@ func RunCodexLogin(ctx context.Context, args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return errors.Wrapf(ctx, err, "parse %s flags", CodexLoginCommand)
 	}
-	path, err := expandTilde(*authFile)
+	path, err := ExpandTilde(*authFile)
 	if err != nil {
 		return errors.Wrapf(ctx, err, "expand auth-file %q", *authFile)
 	}

@@ -28,6 +28,8 @@ import (
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 	yaml "gopkg.in/yaml.v3"
+
+	"github.com/bborbe/claude-code-router/pkg/codex"
 )
 
 // Config is the parsed YAML root.
@@ -537,7 +539,7 @@ type ModelPoolMember struct {
 // reference in the file text is then resolved against the process
 // environment (see expandEnvRefs) before the YAML is parsed.
 func Load(ctx context.Context, rawPath string) (*Config, error) {
-	expanded, err := expandTilde(rawPath)
+	expanded, err := ExpandTilde(rawPath)
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "expand path %q", rawPath)
 	}
@@ -699,7 +701,7 @@ func (c *Config) normalizeUpstreams(ctx context.Context) error {
 			return err
 		}
 		if prov.Type == ProviderTypeCodex && prov.Upstream == "" && len(prov.Upstreams) == 0 {
-			prov.Upstream = CodexDefaultUpstream
+			prov.Upstream = codex.DefaultUpstream
 		}
 		if prov.Upstream != "" && len(prov.Upstreams) > 0 {
 			return errors.New(ctx, fmt.Sprintf(
@@ -749,10 +751,6 @@ func (c *Config) normalizeUpstreams(ctx context.Context) error {
 // Responses backend.
 const ProviderTypeCodex = "codex"
 
-// CodexDefaultUpstream is the upstream a codex provider uses when it
-// configures none.
-const CodexDefaultUpstream = "https://chatgpt.com/backend-api/codex"
-
 func (p Provider) validateType(ctx context.Context, name string) error {
 	switch p.Type {
 	case "":
@@ -774,11 +772,6 @@ func (p Provider) validateType(ctx context.Context, name string) error {
 			"provider %q: unknown type %q (supported: %q)", name, p.Type, ProviderTypeCodex,
 		))
 	}
-}
-
-// ExpandTilde expands a leading ~ in p to the user's home directory.
-func ExpandTilde(p string) (string, error) {
-	return expandTilde(p)
 }
 
 // UpstreamList returns the pool of upstreams this provider routes to:
@@ -1082,7 +1075,8 @@ func resolveEnvRef(ctx context.Context, data []byte, i int) (string, int, error)
 	return value, j + 1, nil
 }
 
-func expandTilde(p string) (string, error) {
+// ExpandTilde expands a leading ~ in p to the user's home directory.
+func ExpandTilde(p string) (string, error) {
 	if !strings.HasPrefix(p, "~/") && p != "~" {
 		return p, nil
 	}

@@ -88,7 +88,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		glog.Errorf("[codex] credentials: %v", err)
 		return anthropicError(req, http.StatusUnauthorized, "authentication_error",
-			"codex credentials unavailable: "+err.Error()), nil
+			"codex credentials unavailable; see router log"), nil
 	}
 
 	outReq, err := t.buildRequest(ctx, req, translated, creds)
@@ -100,6 +100,10 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			glog.Warningf("[codex] upstream %d; invalidating cached token", resp.StatusCode)
+			t.tokens.Invalidate()
+		}
 		return upstreamError(req, resp), nil
 	}
 	if clientStream {
@@ -166,16 +170,21 @@ func (t *transport) buildRequest(
 	// session id so one conversation keeps hitting the same cache.
 	sessionID := in.Header.Get("X-Claude-Code-Session-Id")
 	if sessionID == "" {
-		sessionID = randomID()
+		var err error
+		if sessionID, err = randomID(ctx); err != nil {
+			return nil, err
+		}
 	}
 	out.Header["session_id"] = []string{sessionID}
 	return out, nil
 }
 
-func randomID() string {
+func randomID(ctx context.Context) (string, error) {
 	buf := make([]byte, 16)
-	_, _ = rand.Read(buf)
-	return hex.EncodeToString(buf)
+	if _, err := rand.Read(buf); err != nil {
+		return "", errors.Wrapf(ctx, err, "generate random id")
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 // streamResponse returns resp with its body replaced by the Anthropic SSE

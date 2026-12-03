@@ -35,7 +35,10 @@ func Login(ctx context.Context, client OAuthClient, tokenPath string, out io.Wri
 	if err != nil {
 		return err
 	}
-	state := randomID()
+	state, err := randomID(ctx)
+	if err != nil {
+		return err
+	}
 	results := make(chan callbackResult, 1)
 
 	listener, err := net.Listen("tcp", CallbackAddr)
@@ -43,32 +46,7 @@ func Login(ctx context.Context, client OAuthClient, tokenPath string, out io.Wri
 		return errors.Wrapf(ctx, err, "listen on %s for the OAuth callback", CallbackAddr)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		var res callbackResult
-		switch {
-		case q.Get("error") != "":
-			res.err = errors.Errorf(ctx, "authorization failed: %s %s",
-				q.Get("error"), q.Get("error_description"))
-		case subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1:
-			res.err = errors.New(ctx, "authorization failed: state mismatch")
-		case q.Get("code") == "":
-			res.err = errors.New(ctx, "authorization failed: no code in callback")
-		default:
-			res.code = q.Get("code")
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if res.err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, "<p>Codex login failed. Check the terminal.</p>")
-		} else {
-			_, _ = io.WriteString(w, "<p>Codex login complete. You can close this tab.</p>")
-		}
-		select {
-		case results <- res:
-		default:
-		}
-	})
+	mux.Handle("/auth/callback", newCallbackHandler(ctx, state, results))
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	defer func() {
@@ -115,4 +93,43 @@ func openBrowser(ctx context.Context, target string) {
 		return
 	}
 	_ = cmd.Start()
+}
+
+// newCallbackHandler answers the OAuth redirect. A request whose state does
+// not match is answered 400 and ignored, so a stray or forged hit cannot
+// abort the login; every other outcome is delivered on results once.
+func newCallbackHandler(
+	ctx context.Context,
+	state string,
+	results chan<- callbackResult,
+) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "<p>Invalid state; still waiting for the login.</p>")
+			return
+		}
+		var res callbackResult
+		switch {
+		case q.Get("error") != "":
+			res.err = errors.Errorf(ctx, "authorization failed: %s %s",
+				q.Get("error"), q.Get("error_description"))
+		case q.Get("code") == "":
+			res.err = errors.New(ctx, "authorization failed: no code in callback")
+		default:
+			res.code = q.Get("code")
+		}
+		if res.err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "<p>Codex login failed. Check the terminal.</p>")
+		} else {
+			_, _ = io.WriteString(w, "<p>Codex login complete. You can close this tab.</p>")
+		}
+		select {
+		case results <- res:
+		default:
+		}
+	})
 }

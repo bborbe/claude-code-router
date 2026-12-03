@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	pkgcfg "github.com/bborbe/claude-code-router/pkg"
+	"github.com/bborbe/claude-code-router/pkg/codex"
 )
 
 var _ = Describe("codex provider config", func() {
@@ -29,7 +30,7 @@ var _ = Describe("codex provider config", func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfg.Providers["codex"].UpstreamList()[0].Upstream).
-			To(Equal(pkgcfg.CodexDefaultUpstream))
+			To(Equal(codex.DefaultUpstream))
 	})
 
 	It("requires codexAuthFile for type codex", func() {
