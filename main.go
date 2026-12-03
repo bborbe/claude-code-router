@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/bborbe/service"
@@ -15,5 +16,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == pkg.CodexLoginCommand {
+		if err := pkg.RunCodexLogin(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", pkg.CodexLoginCommand, err)
+			os.Exit(1)
+		}
+		return
+	}
 	os.Exit(service.MainCmd(context.Background(), pkg.NewApp(factory.CreateServer)))
 }
