@@ -12,121 +12,128 @@ import (
 
 	"github.com/MoeForge/moego/base64"
 	"github.com/MoeForge/moego/ojson"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/claude-code-router/pkg/codex/internal/util"
 )
 
-func TestConvertClaudeRequestToCodex_MaxOutputTokens(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{"no limit", `{}`, ""},
-		{"max_tokens", `{"max_tokens":1024}`, "1024"},
-		{"max_output_tokens fallback", `{"max_output_tokens":2048}`, "2048"},
-		{"max_tokens takes precedence", `{"max_tokens":1024,"max_output_tokens":2048}`, "1024"},
-		{"zero takes precedence", `{"max_tokens":0,"max_output_tokens":2048}`, "0"},
-		{"string ignored", `{"max_tokens":"1024"}`, ""},
-		{"null ignored", `{"max_tokens":null}`, ""},
-		{"boolean ignored", `{"max_tokens":true}`, ""},
-		{"object ignored", `{"max_tokens":{}}`, ""},
-		{
-			"invalid primary does not use fallback",
-			`{"max_tokens":"1024","max_output_tokens":2048}`,
-			"",
-		},
-		{"null primary does not use fallback", `{"max_tokens":null,"max_output_tokens":2048}`, ""},
-		{"invalid fallback ignored", `{"max_output_tokens":"2048"}`, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out, errConvert := ConvertClaudeRequestToCodex("codex-test", []byte(tt.input), false)
-			if errConvert != nil {
-				t.Fatalf("ConvertClaudeRequestToCodex() error = %v", errConvert)
-			}
-			if got := ojson.GetBytesNoCopy(out, "max_output_tokens").Raw; got != tt.want {
-				t.Fatalf("max_output_tokens = %q, want %q; output=%s", got, tt.want, out)
-			}
-			if ojson.GetBytesNoCopy(out, "max_tokens").Exists() {
-				t.Fatalf("max_tokens should not be forwarded; output=%s", out)
-			}
-		})
-	}
-}
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Max Output Tokens", func() {
+		tests := []struct {
+			name  string
+			input string
+			want  string
+		}{
+			{"no limit", `{}`, ""},
+			{"max_tokens", `{"max_tokens":1024}`, "1024"},
+			{"max_output_tokens fallback", `{"max_output_tokens":2048}`, "2048"},
+			{"max_tokens takes precedence", `{"max_tokens":1024,"max_output_tokens":2048}`, "1024"},
+			{"zero takes precedence", `{"max_tokens":0,"max_output_tokens":2048}`, "0"},
+			{"string ignored", `{"max_tokens":"1024"}`, ""},
+			{"null ignored", `{"max_tokens":null}`, ""},
+			{"boolean ignored", `{"max_tokens":true}`, ""},
+			{"object ignored", `{"max_tokens":{}}`, ""},
+			{
+				"invalid primary does not use fallback",
+				`{"max_tokens":"1024","max_output_tokens":2048}`,
+				"",
+			},
+			{
+				"null primary does not use fallback",
+				`{"max_tokens":null,"max_output_tokens":2048}`,
+				"",
+			},
+			{"invalid fallback ignored", `{"max_output_tokens":"2048"}`, ""},
+		}
+		for _, tt := range tests {
+			It(tt.name, func() {
+				out, errConvert := ConvertClaudeRequestToCodex(
+					"codex-test",
+					[]byte(tt.input),
+					false,
+				)
+				Expect(errConvert).NotTo(HaveOccurred())
+				Expect(
+					ojson.GetBytesNoCopy(out, "max_output_tokens").Raw,
+				).To(Equal(tt.want), "max_output_tokens = %q, want %q; output=%s", ojson.GetBytesNoCopy(out, "max_output_tokens").Raw, tt.want, out)
+				Expect(
+					ojson.GetBytesNoCopy(out, "max_tokens").Exists(),
+				).To(BeFalse(), "max_tokens should not be forwarded; output=%s", out)
+			})
+		}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_DefaultsMissingToolInputToEmptyObject(t *testing.T) {
-	input := []byte(
-		`{"model":"test-model","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"get_time"}]}]}`,
-	)
-
-	out, errConvert := ConvertClaudeRequestToCodex("test-model", input, false)
-	if errConvert != nil {
-		t.Fatalf("ConvertClaudeRequestToCodex() error = %v", errConvert)
-	}
-
-	functionCall := ojson.GetBytesNoCopy(out, `input.#(type=="function_call")`)
-	arguments := functionCall.Get("arguments")
-	if arguments.Type != ojson.String {
-		t.Fatalf(
-			"function_call.arguments type = %v, want string; item=%s",
-			arguments.Type,
-			functionCall.Raw,
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Defaults Missing Tool Input To Empty Object", func() {
+		input := []byte(
+			`{"model":"test-model","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"get_time"}]}]}`,
 		)
-	}
-	if got := arguments.String(); got != "{}" {
-		t.Fatalf("function_call.arguments = %q, want %q; item=%s", got, "{}", functionCall.Raw)
-	}
-}
 
-func TestConvertClaudeRequestToCodex_SystemMessageScenarios(t *testing.T) {
-	tests := []struct {
-		name             string
-		inputJSON        string
-		wantHasDeveloper bool
-		wantTexts        []string
-	}{
-		{
-			name: "No system field",
-			inputJSON: `{
+		out, errConvert := ConvertClaudeRequestToCodex("test-model", input, false)
+		Expect(errConvert).NotTo(HaveOccurred())
+
+		functionCall := ojson.GetBytesNoCopy(out, `input.#(type=="function_call")`)
+		arguments := functionCall.Get("arguments")
+		Expect(
+			arguments.Type,
+		).To(Equal(ojson.String), "function_call.arguments type = %v, want string; item=%s", arguments.Type, functionCall.Raw)
+		Expect(
+			arguments.String(),
+		).To(Equal("{}"), "function_call.arguments = %q, want %q; item=%s", arguments.String(), "{}", functionCall.Raw)
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("System Message Scenarios", func() {
+		tests := []struct {
+			name             string
+			inputJSON        string
+			wantHasDeveloper bool
+			wantTexts        []string
+		}{
+			{
+				name: "No system field",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantHasDeveloper: false,
-		},
-		{
-			name: "Empty string system field",
-			inputJSON: `{
+				wantHasDeveloper: false,
+			},
+			{
+				name: "Empty string system field",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"system": "",
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantHasDeveloper: false,
-		},
-		{
-			name: "String system field",
-			inputJSON: `{
+				wantHasDeveloper: false,
+			},
+			{
+				name: "String system field",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"system": "Be helpful",
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantHasDeveloper: true,
-			wantTexts:        []string{"Be helpful"},
-		},
-		{
-			name: "Message system role does not become developer",
-			inputJSON: `{
+				wantHasDeveloper: true,
+				wantTexts:        []string{"Be helpful"},
+			},
+			{
+				name: "Message system role does not become developer",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"messages": [
 					{"role": "system", "content": "Follow the project instructions"},
 					{"role": "user", "content": "hello"}
 				]
 			}`,
-			wantHasDeveloper: false,
-		},
-		{
-			name: "Array system field with filtered billing header",
-			inputJSON: `{
+				wantHasDeveloper: false,
+			},
+			{
+				name: "Array system field with filtered billing header",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"system": [
 					{"type": "text", "text": "x-anthropic-billing-header: tenant-123"},
@@ -135,55 +142,47 @@ func TestConvertClaudeRequestToCodex_SystemMessageScenarios(t *testing.T) {
 				],
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantHasDeveloper: true,
-			wantTexts:        []string{"Block 1", "Block 2"},
-		},
-	}
+				wantHasDeveloper: true,
+				wantTexts:        []string{"Block 1", "Block 2"},
+			},
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
-			resultJSON := util.ParseGJSONBytesNoCopy(result)
-			inputs := resultJSON.Get("input").Array()
+		for _, tt := range tests {
+			It(tt.name, func() {
+				result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
+				resultJSON := util.ParseGJSONBytesNoCopy(result)
+				inputs := resultJSON.Get("input").Array()
 
-			hasDeveloper := len(inputs) > 0 && inputs[0].Get("role").String() == "developer"
-			if hasDeveloper != tt.wantHasDeveloper {
-				t.Fatalf(
-					"got hasDeveloper = %v, want %v. Output: %s",
+				hasDeveloper := len(inputs) > 0 && inputs[0].Get("role").String() == "developer"
+				Expect(
 					hasDeveloper,
-					tt.wantHasDeveloper,
-					resultJSON.Get("input").Raw,
-				)
-			}
+				).To(Equal(tt.wantHasDeveloper), "got hasDeveloper = %v, want %v. Output: %s", hasDeveloper, tt.wantHasDeveloper, resultJSON.Get("input").Raw)
 
-			if !tt.wantHasDeveloper {
-				return
-			}
-
-			content := inputs[0].Get("content").Array()
-			if len(content) != len(tt.wantTexts) {
-				t.Fatalf(
-					"got %d system content items, want %d. Content: %s",
-					len(content),
-					len(tt.wantTexts),
-					inputs[0].Get("content").Raw,
-				)
-			}
-
-			for i, wantText := range tt.wantTexts {
-				if gotType := content[i].Get("type").String(); gotType != "input_text" {
-					t.Fatalf("content[%d] type = %q, want %q", i, gotType, "input_text")
+				if !tt.wantHasDeveloper {
+					return
 				}
-				if gotText := content[i].Get("text").String(); gotText != wantText {
-					t.Fatalf("content[%d] text = %q, want %q", i, gotText, wantText)
-				}
-			}
-		})
-	}
-}
 
-func TestConvertClaudeRequestToCodex_MessageSystemRoleWrapsAsUserReminder(t *testing.T) {
-	inputJSON := `{
+				content := inputs[0].Get("content").Array()
+				Expect(
+					content,
+				).To(HaveLen(len(tt.wantTexts)), "got %d system content items, want %d. Content: %s", len(content), len(tt.wantTexts), inputs[0].Get("content").Raw)
+
+				for i, wantText := range tt.wantTexts {
+					Expect(
+						content[i].Get("type").String(),
+					).To(Equal("input_text"), "content[%d] type = %q, want %q", i, content[i].Get("type").String(), "input_text")
+					Expect(
+						content[i].Get("text").String(),
+					).To(Equal(wantText), "content[%d] text = %q, want %q", i, content[i].Get("text").String(), wantText)
+				}
+			})
+		}
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Message System Role Wraps As User Reminder", func() {
+		inputJSON := `{
 		"model": "claude-3-opus",
 		"system": [{"type": "text", "text": "Top-level rules"}],
 		"messages": [
@@ -194,37 +193,27 @@ func TestConvertClaudeRequestToCodex_MessageSystemRoleWrapsAsUserReminder(t *tes
 		]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	inputs := ojson.GetBytesNoCopy(result, "input").Array()
-	if len(inputs) != 5 {
-		t.Fatalf(
-			"got %d input items, want 5: %s",
-			len(inputs),
-			ojson.GetBytesNoCopy(result, "input").Raw,
-		)
-	}
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		inputs := ojson.GetBytesNoCopy(result, "input").Array()
+		Expect(
+			inputs,
+		).To(HaveLen(5), "got %d input items, want 5: %s", len(inputs), ojson.GetBytesNoCopy(result, "input").Raw)
 
-	if got := inputs[0].Get("role").String(); got != "developer" {
-		t.Fatalf("top-level system role = %q, want developer", got)
-	}
-	if got := inputs[2].Get("role").String(); got != "user" {
-		t.Fatalf("message-level system role = %q, want user", got)
-	}
-	if got := inputs[2].Get("content.0.text").String(); got != "<system-reminder>\nFollow the project instructions\n</system-reminder>" {
-		t.Fatalf("unexpected first reminder text: %q", got)
-	}
-	if got := inputs[4].Get("role").String(); got != "user" {
-		t.Fatalf("array message-level system role = %q, want user", got)
-	}
-	if got := inputs[4].Get("content.0.text").String(); got != "<system-reminder>\nUse the current repo\n</system-reminder>" {
-		t.Fatalf("unexpected second reminder text: %q", got)
-	}
-}
+		Expect(inputs[0].Get("role").String()).To(Equal("developer"))
+		Expect(inputs[2].Get("role").String()).To(Equal("user"))
+		Expect(
+			inputs[2].Get("content.0.text").String(),
+		).To(Equal("<system-reminder>\nFollow the project instructions\n</system-reminder>"))
+		Expect(inputs[4].Get("role").String()).To(Equal("user"))
+		Expect(
+			inputs[4].Get("content.0.text").String(),
+		).To(Equal("<system-reminder>\nUse the current repo\n</system-reminder>"))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_PreservesToolAdjacencyWithInterveningSystemMessage(
-	t *testing.T,
-) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Preserves Tool Adjacency With Intervening System Message", func() {
+		inputJSON := `{
 		"model": "gpt-5.4",
 		"messages": [
 			{"role": "user", "content": [{"type": "text", "text": "Execute tools"}]},
@@ -247,199 +236,187 @@ func TestConvertClaudeRequestToCodex_PreservesToolAdjacencyWithInterveningSystem
 		]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("gpt-5.4", []byte(inputJSON), false)
-	inputs := ojson.GetBytesNoCopy(result, "input").Array()
+		result, _ := ConvertClaudeRequestToCodex("gpt-5.4", []byte(inputJSON), false)
+		inputs := ojson.GetBytesNoCopy(result, "input").Array()
 
-	// Expected item types:
-	// 0: message (role: user, "Execute tools")
-	// 1: function_call (call_id: call_1)
-	// 2: function_call (call_id: call_2)
-	// 3: function_call_output (call_id: call_1)
-	// 4: function_call_output (call_id: call_2)
-	// 5: message (role: user, text: <system-reminder>...)
-	// 6: message (role: user, text: Now summarize)
-	types := make([]string, 0, len(inputs))
-	for _, item := range inputs {
-		types = append(types, item.Get("type").String())
-	}
-	wantTypes := []string{
-		"message",
-		"function_call",
-		"function_call",
-		"function_call_output",
-		"function_call_output",
-		"message",
-		"message",
-	}
-	if fmt.Sprintf("%v", types) != fmt.Sprintf("%v", wantTypes) {
-		t.Fatalf("unexpected types: got %v, want %v", types, wantTypes)
-	}
+		// Expected item types:
+		// 0: message (role: user, "Execute tools")
+		// 1: function_call (call_id: call_1)
+		// 2: function_call (call_id: call_2)
+		// 3: function_call_output (call_id: call_1)
+		// 4: function_call_output (call_id: call_2)
+		// 5: message (role: user, text: <system-reminder>...)
+		// 6: message (role: user, text: Now summarize)
+		types := make([]string, 0, len(inputs))
+		for _, item := range inputs {
+			types = append(types, item.Get("type").String())
+		}
+		wantTypes := []string{
+			"message",
+			"function_call",
+			"function_call",
+			"function_call_output",
+			"function_call_output",
+			"message",
+			"message",
+		}
+		Expect(
+			fmt.Sprintf("%v", types),
+		).To(Equal(fmt.Sprintf("%v", wantTypes)), "unexpected types: got %v, want %v", types, wantTypes)
 
-	if inputs[3].Get("call_id").String() != "call_1" {
-		t.Fatalf(
-			"expected output 0 to respond to call_1, got %q",
+		Expect(
 			inputs[3].Get("call_id").String(),
-		)
-	}
-	if inputs[4].Get("call_id").String() != "call_2" {
-		t.Fatalf(
-			"expected output 1 to respond to call_2, got %q",
+		).To(Equal("call_1"), "expected output 0 to respond to call_1, got %q", inputs[3].Get("call_id").String())
+		Expect(
 			inputs[4].Get("call_id").String(),
-		)
-	}
-	if inputs[5].Get("content.0.text").
-		String() !=
-		"<system-reminder>\nContext update between tool call and tool result\n</system-reminder>" {
-		t.Fatalf("unexpected system reminder content: %q", inputs[5].Get("content.0.text").String())
-	}
-	if inputs[6].Get("content.0.text").String() != "Now summarize" {
-		t.Fatalf("unexpected user summary content: %q", inputs[6].Get("content.0.text").String())
-	}
-}
+		).To(Equal("call_2"), "expected output 1 to respond to call_2, got %q", inputs[4].Get("call_id").String())
+		Expect(
+			inputs[5].Get("content.0.text").String(),
+		).To(Equal("<system-reminder>\nContext update between tool call and tool result\n</system-reminder>"), "unexpected system reminder content: %q", inputs[5].Get("content.0.text").String())
+		Expect(
+			inputs[6].Get("content.0.text").String(),
+		).To(Equal("Now summarize"), "unexpected user summary content: %q", inputs[6].Get("content.0.text").String())
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ParallelToolCalls(t *testing.T) {
-	tests := []struct {
-		name                  string
-		inputJSON             string
-		wantParallelToolCalls bool
-	}{
-		{
-			name: "Default to true when tool_choice.disable_parallel_tool_use is absent",
-			inputJSON: `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Parallel Tool Calls", func() {
+		tests := []struct {
+			name                  string
+			inputJSON             string
+			wantParallelToolCalls bool
+		}{
+			{
+				name: "Default to true when tool_choice.disable_parallel_tool_use is absent",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantParallelToolCalls: true,
-		},
-		{
-			name: "Disable parallel tool calls when client opts out",
-			inputJSON: `{
+				wantParallelToolCalls: true,
+			},
+			{
+				name: "Disable parallel tool calls when client opts out",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"tool_choice": {"disable_parallel_tool_use": true},
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantParallelToolCalls: false,
-		},
-		{
-			name: "Keep parallel tool calls enabled when client explicitly allows them",
-			inputJSON: `{
+				wantParallelToolCalls: false,
+			},
+			{
+				name: "Keep parallel tool calls enabled when client explicitly allows them",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"tool_choice": {"disable_parallel_tool_use": false},
 				"messages": [{"role": "user", "content": "hello"}]
 			}`,
-			wantParallelToolCalls: true,
-		},
-	}
+				wantParallelToolCalls: true,
+			},
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
-			resultJSON := util.ParseGJSONBytesNoCopy(result)
+		for _, tt := range tests {
+			It(tt.name, func() {
+				result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
+				resultJSON := util.ParseGJSONBytesNoCopy(result)
 
-			if got := resultJSON.Get("parallel_tool_calls").Bool(); got != tt.wantParallelToolCalls {
-				t.Fatalf(
-					"parallel_tool_calls = %v, want %v. Output: %s",
-					got,
-					tt.wantParallelToolCalls,
-					string(result),
-				)
-			}
-		})
-	}
-}
+				Expect(
+					resultJSON.Get("parallel_tool_calls").Bool(),
+				).To(Equal(tt.wantParallelToolCalls), "parallel_tool_calls = %v, want %v. Output: %s", resultJSON.Get("parallel_tool_calls").Bool(), tt.wantParallelToolCalls, string(result))
+			})
+		}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ServiceTier(t *testing.T) {
-	tests := []struct {
-		name            string
-		serviceTierJSON string
-		speedJSON       string
-		want            string
-		wantExists      bool
-	}{
-		{
-			name:            "Priority passes through",
-			serviceTierJSON: `"priority"`,
-			want:            "priority",
-			wantExists:      true,
-		},
-		{
-			name:            "Fast tier normalizes to priority",
-			serviceTierJSON: `"fast"`,
-			want:            "priority",
-			wantExists:      true,
-		},
-		{
-			name:            "Unsupported tier is omitted",
-			serviceTierJSON: `"default"`,
-		},
-		{
-			name:            "Non-string tier is omitted",
-			serviceTierJSON: `true`,
-		},
-		{
-			name:       "Fast speed maps to priority",
-			speedJSON:  `"fast"`,
-			want:       "priority",
-			wantExists: true,
-		},
-		{
-			name:      "Standard speed is omitted",
-			speedJSON: `"standard"`,
-		},
-		{
-			name:      "Non-string speed is omitted",
-			speedJSON: `true`,
-		},
-		{
-			name:            "Fast speed overrides unsupported Anthropic tier",
-			serviceTierJSON: `"auto"`,
-			speedJSON:       `"fast"`,
-			want:            "priority",
-			wantExists:      true,
-		},
-	}
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Service Tier", func() {
+		tests := []struct {
+			name            string
+			serviceTierJSON string
+			speedJSON       string
+			want            string
+			wantExists      bool
+		}{
+			{
+				name:            "Priority passes through",
+				serviceTierJSON: `"priority"`,
+				want:            "priority",
+				wantExists:      true,
+			},
+			{
+				name:            "Fast tier normalizes to priority",
+				serviceTierJSON: `"fast"`,
+				want:            "priority",
+				wantExists:      true,
+			},
+			{
+				name:            "Unsupported tier is omitted",
+				serviceTierJSON: `"default"`,
+			},
+			{
+				name:            "Non-string tier is omitted",
+				serviceTierJSON: `true`,
+			},
+			{
+				name:       "Fast speed maps to priority",
+				speedJSON:  `"fast"`,
+				want:       "priority",
+				wantExists: true,
+			},
+			{
+				name:      "Standard speed is omitted",
+				speedJSON: `"standard"`,
+			},
+			{
+				name:      "Non-string speed is omitted",
+				speedJSON: `true`,
+			},
+			{
+				name:            "Fast speed overrides unsupported Anthropic tier",
+				serviceTierJSON: `"auto"`,
+				speedJSON:       `"fast"`,
+				want:            "priority",
+				wantExists:      true,
+			},
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			inputDoc := ojson.NewDocString(`{
+		for _, tt := range tests {
+			It(tt.name, func() {
+				inputDoc := ojson.NewDocString(`{
 				"model": "gpt-5.4",
 				"messages": [{"role": "user", "content": "Reply with OK"}]
 			}`)
-			if tt.serviceTierJSON != "" {
-				_ = inputDoc.SetRawBytes("service_tier", []byte(tt.serviceTierJSON))
-			}
-			if tt.speedJSON != "" {
-				_ = inputDoc.SetRawBytes("speed", []byte(tt.speedJSON))
-			}
-			inputJSON := inputDoc.Bytes()
+				if tt.serviceTierJSON != "" {
+					_ = inputDoc.SetRawBytes("service_tier", []byte(tt.serviceTierJSON))
+				}
+				if tt.speedJSON != "" {
+					_ = inputDoc.SetRawBytes("speed", []byte(tt.speedJSON))
+				}
+				inputJSON := inputDoc.Bytes()
 
-			result, _ := ConvertClaudeRequestToCodex("gpt-5.4", inputJSON, false)
-			serviceTierResult := ojson.GetBytesNoCopy(result, "service_tier")
-			if serviceTierResult.Exists() != tt.wantExists {
-				t.Fatalf(
-					"service_tier exists = %v, want %v. Output: %s",
+				result, _ := ConvertClaudeRequestToCodex("gpt-5.4", inputJSON, false)
+				serviceTierResult := ojson.GetBytesNoCopy(result, "service_tier")
+				Expect(
 					serviceTierResult.Exists(),
-					tt.wantExists,
-					string(result),
-				)
-			}
-			if !tt.wantExists {
-				return
-			}
-			if got := serviceTierResult.String(); got != tt.want {
-				t.Fatalf("service_tier = %q, want %q. Output: %s", got, tt.want, string(result))
-			}
-		})
-	}
-}
+				).To(Equal(tt.wantExists), "service_tier exists = %v, want %v. Output: %s", serviceTierResult.Exists(), tt.wantExists, string(result))
+				if !tt.wantExists {
+					return
+				}
+				Expect(
+					serviceTierResult.String(),
+				).To(Equal(tt.want), "service_tier = %q, want %q. Output: %s", serviceTierResult.String(), tt.want, string(result))
+			})
+		}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ShortenLongToolUseIDs(t *testing.T) {
-	longID := "toolu_" + strings.Repeat("a", 62)
-	if len(longID) <= 64 {
-		t.Fatalf("test setup error: longID length = %d, want > 64", len(longID))
-	}
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Shorten Long Tool Use IDs", func() {
+		longID := "toolu_" + strings.Repeat("a", 62)
+		Expect(
+			len(longID) <= 64,
+		).To(BeFalse(), "test setup error: longID length = %d, want > 64", len(longID))
 
-	inputJSON := `{
+		inputJSON := `{
 		"model": "claude-3-opus",
 		"messages": [
 			{"role": "user", "content": [{"type":"text","text":"run pwd"}]},
@@ -452,68 +429,61 @@ func TestConvertClaudeRequestToCodex_ShortenLongToolUseIDs(t *testing.T) {
 		]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	inputs := ojson.GetBytesNoCopy(result, "input").Array()
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		inputs := ojson.GetBytesNoCopy(result, "input").Array()
 
-	var callID string
-	var outputCallID string
-	for _, item := range inputs {
-		switch item.Get("type").String() {
-		case "function_call":
-			callID = item.Get("call_id").String()
-		case "function_call_output":
-			outputCallID = item.Get("call_id").String()
+		var callID string
+		var outputCallID string
+		for _, item := range inputs {
+			switch item.Get("type").String() {
+			case "function_call":
+				callID = item.Get("call_id").String()
+			case "function_call_output":
+				outputCallID = item.Get("call_id").String()
+			}
 		}
-	}
 
-	if callID == "" {
-		t.Fatalf("missing function_call item. Output: %s", string(result))
-	}
-	if outputCallID == "" {
-		t.Fatalf("missing function_call_output item. Output: %s", string(result))
-	}
-	if callID != outputCallID {
-		t.Fatalf(
-			"call_id mismatch: function_call=%q function_call_output=%q. Output: %s",
-			callID,
+		Expect(callID).NotTo(Equal(""), "missing function_call item. Output: %s", string(result))
+		Expect(
 			outputCallID,
-			string(result),
-		)
-	}
-	if len(callID) > 64 {
-		t.Fatalf("call_id length = %d, want <= 64: %q", len(callID), callID)
-	}
-	if callID == longID {
-		t.Fatalf("long call_id was not shortened: %q", callID)
-	}
-}
+		).NotTo(Equal(""), "missing function_call_output item. Output: %s", string(result))
+		Expect(
+			callID,
+		).To(Equal(outputCallID), "call_id mismatch: function_call=%q function_call_output=%q. Output: %s", callID, outputCallID, string(result))
+		Expect(
+			len(callID),
+		).To(BeNumerically("<=", 64), "call_id length = %d, want <= 64: %q", len(callID), callID)
+		Expect(callID).NotTo(Equal(longID), "long call_id was not shortened: %q", callID)
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ToolChoiceModeMapping(t *testing.T) {
-	tests := []struct {
-		name                string
-		claudeToolChoice    string
-		wantCodexToolChoice string
-	}{
-		{
-			name:                "Any requires at least one tool",
-			claudeToolChoice:    `{"type":"any"}`,
-			wantCodexToolChoice: "required",
-		},
-		{
-			name:                "None disables tools",
-			claudeToolChoice:    `{"type":"none"}`,
-			wantCodexToolChoice: "none",
-		},
-		{
-			name:                "Auto stays auto",
-			claudeToolChoice:    `{"type":"auto"}`,
-			wantCodexToolChoice: "auto",
-		},
-	}
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Tool Choice Mode Mapping", func() {
+		tests := []struct {
+			name                string
+			claudeToolChoice    string
+			wantCodexToolChoice string
+		}{
+			{
+				name:                "Any requires at least one tool",
+				claudeToolChoice:    `{"type":"any"}`,
+				wantCodexToolChoice: "required",
+			},
+			{
+				name:                "None disables tools",
+				claudeToolChoice:    `{"type":"none"}`,
+				wantCodexToolChoice: "none",
+			},
+			{
+				name:                "Auto stays auto",
+				claudeToolChoice:    `{"type":"auto"}`,
+				wantCodexToolChoice: "auto",
+			},
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			inputJSON := `{
+		for _, tt := range tests {
+			It(tt.name, func() {
+				inputJSON := `{
 				"model": "claude-3-opus",
 				"tools": [
 					{"name": "lookup", "description": "Lookup", "input_schema": {"type":"object","properties":{}}}
@@ -522,24 +492,21 @@ func TestConvertClaudeRequestToCodex_ToolChoiceModeMapping(t *testing.T) {
 				"messages": [{"role": "user", "content": "hello"}]
 			}`
 
-			result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-			resultJSON := util.ParseGJSONBytesNoCopy(result)
+				result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+				resultJSON := util.ParseGJSONBytesNoCopy(result)
 
-			if got := resultJSON.Get("tool_choice").String(); got != tt.wantCodexToolChoice {
-				t.Fatalf(
-					"tool_choice = %q, want %q. Output: %s",
-					got,
-					tt.wantCodexToolChoice,
-					string(result),
-				)
-			}
-		})
-	}
-}
+				Expect(
+					resultJSON.Get("tool_choice").String(),
+				).To(Equal(tt.wantCodexToolChoice), "tool_choice = %q, want %q. Output: %s", resultJSON.Get("tool_choice").String(), tt.wantCodexToolChoice, string(result))
+			})
+		}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ToolChoiceSpecificFunctionUsesConvertedName(t *testing.T) {
-	longName := "mcp__server_with_a_very_long_name_that_exceeds_sixty_four_characters__search"
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Tool Choice Specific Function Uses Converted Name", func() {
+		longName := "mcp__server_with_a_very_long_name_that_exceeds_sixty_four_characters__search"
+		inputJSON := `{
 		"model": "claude-3-opus",
 		"tools": [
 			{"name": "` + longName + `", "description": "Search", "input_schema": {"type":"object","properties":{}}}
@@ -548,89 +515,95 @@ func TestConvertClaudeRequestToCodex_ToolChoiceSpecificFunctionUsesConvertedName
 		"messages": [{"role": "user", "content": "hello"}]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	resultJSON := util.ParseGJSONBytesNoCopy(result)
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		resultJSON := util.ParseGJSONBytesNoCopy(result)
 
-	if got := resultJSON.Get("tool_choice.type").String(); got != "function" {
-		t.Fatalf("tool_choice.type = %q, want function. Output: %s", got, string(result))
-	}
-	toolName := resultJSON.Get("tools.0.name").String()
-	choiceName := resultJSON.Get("tool_choice.name").String()
-	if choiceName != toolName {
-		t.Fatalf(
-			"tool_choice.name = %q, want converted tool name %q. Output: %s",
+		Expect(
+			resultJSON.Get("tool_choice.type").String(),
+		).To(Equal("function"), "tool_choice.type = %q, want function. Output: %s", resultJSON.Get("tool_choice.type").String(), string(result))
+		toolName := resultJSON.Get("tools.0.name").String()
+		choiceName := resultJSON.Get("tool_choice.name").String()
+		Expect(
 			choiceName,
-			toolName,
-			string(result),
-		)
-	}
-	if choiceName == longName {
-		t.Fatalf(
-			"tool_choice.name should use shortened Codex tool name. Output: %s",
-			string(result),
-		)
-	}
-}
+		).To(Equal(toolName), "tool_choice.name = %q, want converted tool name %q. Output: %s", choiceName, toolName, string(result))
+		Expect(
+			choiceName,
+		).NotTo(Equal(longName), "tool_choice.name should use shortened Codex tool name. Output: %s", string(result))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_WebSearchSourcesInclude(t *testing.T) {
-	tests := []struct {
-		name        string
-		tools       string
-		wantSources bool
-	}{
-		{name: "no tools"},
-		{name: "empty tools", tools: `[]`},
-		{name: "ordinary function", tools: `[{"name":"lookup","input_schema":{"type":"object"}}]`},
-		{
-			name:  "same name function",
-			tools: `[{"name":"web_search","input_schema":{"type":"object"}}]`,
-		},
-		{name: "unsupported type", tools: `[{"type":"web_search_20990101","name":"web_search"}]`},
-		{
-			name:        "20250305",
-			tools:       `[{"type":"web_search_20250305","name":"web_search"}]`,
-			wantSources: true,
-		},
-		{
-			name:        "20260209",
-			tools:       `[{"type":"web_search_20260209","name":"web_search"}]`,
-			wantSources: true,
-		},
-		{
-			name:        "custom name",
-			tools:       `[{"type":"web_search_20250305","name":"browser_search"}]`,
-			wantSources: true,
-		},
-		{name: "nameless search", tools: `[{"type":"web_search_20250305"}]`, wantSources: true},
-		{
-			name:        "multiple searches and function",
-			tools:       `[{"type":"web_search_20250305","name":"search_one"},{"type":"web_search_20260209","name":"search_two"},{"name":"lookup","input_schema":{"type":"object"}}]`,
-			wantSources: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for _, stream := range []bool{false, true} {
-				inputJSON := `{"model":"claude-opus-4-7","messages":[{"role":"user","content":"hello"}]`
-				if tt.tools != "" {
-					inputJSON += `,"tools":` + tt.tools
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Web Search Sources Include", func() {
+		tests := []struct {
+			name        string
+			tools       string
+			wantSources bool
+		}{
+			{name: "no tools"},
+			{name: "empty tools", tools: `[]`},
+			{
+				name:  "ordinary function",
+				tools: `[{"name":"lookup","input_schema":{"type":"object"}}]`,
+			},
+			{
+				name:  "same name function",
+				tools: `[{"name":"web_search","input_schema":{"type":"object"}}]`,
+			},
+			{
+				name:  "unsupported type",
+				tools: `[{"type":"web_search_20990101","name":"web_search"}]`,
+			},
+			{
+				name:        "20250305",
+				tools:       `[{"type":"web_search_20250305","name":"web_search"}]`,
+				wantSources: true,
+			},
+			{
+				name:        "20260209",
+				tools:       `[{"type":"web_search_20260209","name":"web_search"}]`,
+				wantSources: true,
+			},
+			{
+				name:        "custom name",
+				tools:       `[{"type":"web_search_20250305","name":"browser_search"}]`,
+				wantSources: true,
+			},
+			{name: "nameless search", tools: `[{"type":"web_search_20250305"}]`, wantSources: true},
+			{
+				name:        "multiple searches and function",
+				tools:       `[{"type":"web_search_20250305","name":"search_one"},{"type":"web_search_20260209","name":"search_two"},{"name":"lookup","input_schema":{"type":"object"}}]`,
+				wantSources: true,
+			},
+		}
+		for _, tt := range tests {
+			It(tt.name, func() {
+				for _, stream := range []bool{false, true} {
+					inputJSON := `{"model":"claude-opus-4-7","messages":[{"role":"user","content":"hello"}]`
+					if tt.tools != "" {
+						inputJSON += `,"tools":` + tt.tools
+					}
+					inputJSON += `}`
+					result, _ := ConvertClaudeRequestToCodex(
+						"test-model",
+						[]byte(inputJSON),
+						stream,
+					)
+					wantInclude := `["reasoning.encrypted_content"]`
+					if tt.wantSources {
+						wantInclude = `["reasoning.encrypted_content","web_search_call.action.sources"]`
+					}
+					Expect(
+						ojson.GetBytesNoCopy(result, "include").Raw,
+					).To(Equal(wantInclude), "stream=%v: include = %s, want %s", stream, ojson.GetBytesNoCopy(result, "include").Raw, wantInclude)
 				}
-				inputJSON += `}`
-				result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), stream)
-				wantInclude := `["reasoning.encrypted_content"]`
-				if tt.wantSources {
-					wantInclude = `["reasoning.encrypted_content","web_search_call.action.sources"]`
-				}
-				if got := ojson.GetBytesNoCopy(result, "include").Raw; got != wantInclude {
-					t.Errorf("stream=%v: include = %s, want %s", stream, got, wantInclude)
-				}
-			}
-		})
-	}
-}
+			})
+		}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_WebSearchToolMapping(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Web Search Tool Mapping", func() {
+		inputJSON := `{
 		"model": "claude-3-opus",
 		"tools": [
 			{
@@ -650,35 +623,30 @@ func TestConvertClaudeRequestToCodex_WebSearchToolMapping(t *testing.T) {
 		"messages": [{"role": "user", "content": "hello"}]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	resultJSON := util.ParseGJSONBytesNoCopy(result)
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		resultJSON := util.ParseGJSONBytesNoCopy(result)
 
-	if got := resultJSON.Get("tools.0.type").String(); got != "web_search" {
-		t.Fatalf("tools.0.type = %q, want web_search. Output: %s", got, string(result))
-	}
-	if got := resultJSON.Get("tools.0.filters.allowed_domains.0").String(); got != "example.com" {
-		t.Fatalf(
-			"tools.0.filters.allowed_domains.0 = %q, want example.com. Output: %s",
-			got,
-			string(result),
-		)
-	}
-	if resultJSON.Get("tools.0.blocked_domains").Exists() {
-		t.Fatalf(
-			"tools.0.blocked_domains should not be forwarded to Codex. Output: %s",
-			string(result),
-		)
-	}
-	if got := resultJSON.Get("tools.0.user_location.city").String(); got != "Beijing" {
-		t.Fatalf("tools.0.user_location.city = %q, want Beijing. Output: %s", got, string(result))
-	}
-	if got := resultJSON.Get("tool_choice.type").String(); got != "web_search" {
-		t.Fatalf("tool_choice.type = %q, want web_search. Output: %s", got, string(result))
-	}
-}
+		Expect(
+			resultJSON.Get("tools.0.type").String(),
+		).To(Equal("web_search"), "tools.0.type = %q, want web_search. Output: %s", resultJSON.Get("tools.0.type").String(), string(result))
+		Expect(
+			resultJSON.Get("tools.0.filters.allowed_domains.0").String(),
+		).To(Equal("example.com"), "tools.0.filters.allowed_domains.0 = %q, want example.com. Output: %s", resultJSON.Get("tools.0.filters.allowed_domains.0").String(), string(result))
+		Expect(
+			resultJSON.Get("tools.0.blocked_domains").Exists(),
+		).To(BeFalse(), "tools.0.blocked_domains should not be forwarded to Codex. Output: %s", string(result))
+		Expect(
+			resultJSON.Get("tools.0.user_location.city").String(),
+		).To(Equal("Beijing"), "tools.0.user_location.city = %q, want Beijing. Output: %s", resultJSON.Get("tools.0.user_location.city").String(), string(result))
+		Expect(
+			resultJSON.Get("tool_choice.type").String(),
+		).To(Equal("web_search"), "tool_choice.type = %q, want web_search. Output: %s", resultJSON.Get("tool_choice.type").String(), string(result))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_WebSearchToolChoiceUsesDeclaredTypedToolName(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Web Search Tool Choice Uses Declared Typed Tool Name", func() {
+		inputJSON := `{
 		"model": "claude-opus-4-7",
 		"tools": [
 			{"type": "web_search_20250305", "name": "browser_search"},
@@ -688,20 +656,22 @@ func TestConvertClaudeRequestToCodex_WebSearchToolChoiceUsesDeclaredTypedToolNam
 		"messages": [{"role": "user", "content": "hello"}]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	resultJSON := util.ParseGJSONBytesNoCopy(result)
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		resultJSON := util.ParseGJSONBytesNoCopy(result)
 
-	if got := resultJSON.Get("tool_choice.type").String(); got != "function" {
-		t.Fatalf("tool_choice.type = %q, want function. Output: %s", got, string(result))
-	}
-	if got := resultJSON.Get("tool_choice.name").String(); got != "web_search" {
-		t.Fatalf("tool_choice.name = %q, want web_search. Output: %s", got, string(result))
-	}
-}
+		Expect(
+			resultJSON.Get("tool_choice.type").String(),
+		).To(Equal("function"), "tool_choice.type = %q, want function. Output: %s", resultJSON.Get("tool_choice.type").String(), string(result))
+		Expect(
+			resultJSON.Get("tool_choice.name").String(),
+		).To(Equal("web_search"), "tool_choice.name = %q, want web_search. Output: %s", resultJSON.Get("tool_choice.name").String(), string(result))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_AssistantThinkingSignatureToReasoningItem(t *testing.T) {
-	signature := validCodexReasoningSignature()
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Assistant Thinking Signature To Reasoning Item", func() {
+		signature := validCodexReasoningSignature()
+		inputJSON := `{
 		"model": "claude-3-opus",
 		"messages": [
 			{
@@ -725,47 +695,36 @@ func TestConvertClaudeRequestToCodex_AssistantThinkingSignatureToReasoningItem(t
 		]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
-	resultJSON := util.ParseGJSONBytesNoCopy(result)
-	inputs := resultJSON.Get("input").Array()
-	if len(inputs) != 3 {
-		t.Fatalf("got %d input items, want 3. Output: %s", len(inputs), string(result))
-	}
+		result, _ := ConvertClaudeRequestToCodex("test-model", []byte(inputJSON), false)
+		resultJSON := util.ParseGJSONBytesNoCopy(result)
+		inputs := resultJSON.Get("input").Array()
+		Expect(
+			inputs,
+		).To(HaveLen(3), "got %d input items, want 3. Output: %s", len(inputs), string(result))
 
-	reasoning := inputs[0]
-	if got := reasoning.Get("type").String(); got != "reasoning" {
-		t.Fatalf("first input type = %q, want reasoning. Output: %s", got, string(result))
-	}
-	if got := reasoning.Get("encrypted_content").String(); got != signature {
-		t.Fatalf("encrypted_content = %q, want %q", got, signature)
-	}
-	if got := reasoning.Get("summary").Raw; got != "[]" {
-		t.Fatalf("summary = %s, want []", got)
-	}
-	if got := reasoning.Get("content").Raw; got != "null" {
-		t.Fatalf("content = %s, want null", got)
-	}
+		reasoning := inputs[0]
+		Expect(
+			reasoning.Get("type").String(),
+		).To(Equal("reasoning"), "first input type = %q, want reasoning. Output: %s", reasoning.Get("type").String(), string(result))
+		Expect(reasoning.Get("encrypted_content").String()).To(Equal(signature))
+		Expect(reasoning.Get("summary").Raw).To(Equal("[]"))
+		Expect(reasoning.Get("content").Raw).To(Equal("null"))
 
-	assistantMessage := inputs[1]
-	if got := assistantMessage.Get("role").String(); got != "assistant" {
-		t.Fatalf("second input role = %q, want assistant. Output: %s", got, string(result))
-	}
-	if got := assistantMessage.Get("content.0.type").String(); got != "output_text" {
-		t.Fatalf("assistant content type = %q, want output_text", got)
-	}
-	if got := assistantMessage.Get("content.0.text").String(); got != "visible answer" {
-		t.Fatalf("assistant text = %q, want visible answer", got)
-	}
-	if strings.Contains(string(result), "visible summary must not be replayed") {
-		t.Fatalf(
-			"thinking text should not be replayed into Codex input. Output: %s",
+		assistantMessage := inputs[1]
+		Expect(
+			assistantMessage.Get("role").String(),
+		).To(Equal("assistant"), "second input role = %q, want assistant. Output: %s", assistantMessage.Get("role").String(), string(result))
+		Expect(assistantMessage.Get("content.0.type").String()).To(Equal("output_text"))
+		Expect(assistantMessage.Get("content.0.text").String()).To(Equal("visible answer"))
+		Expect(
 			string(result),
-		)
-	}
-}
+		).NotTo(ContainSubstring("visible summary must not be replayed"), "thinking text should not be replayed into Codex input. Output: %s", string(result))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_PreservesBase64PDFDocumentContent(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Preserves Base64 PDFDocument Content", func() {
+		inputJSON := `{
 		"messages": [{
 			"role": "user",
 			"content": [
@@ -776,37 +735,31 @@ func TestConvertClaudeRequestToCodex_PreservesBase64PDFDocumentContent(t *testin
 		}]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("gpt-5.6-sol", []byte(inputJSON), false)
-	content := ojson.GetBytesNoCopy(result, "input.0.content").Array()
-	if len(content) != 3 {
-		t.Fatalf("got %d content items, want 3. Output: %s", len(content), result)
-	}
+		result, _ := ConvertClaudeRequestToCodex("gpt-5.6-sol", []byte(inputJSON), false)
+		content := ojson.GetBytesNoCopy(result, "input.0.content").Array()
+		Expect(
+			content,
+		).To(HaveLen(3), "got %d content items, want 3. Output: %s", len(content), result)
 
-	wantTypes := []string{"input_text", "input_file", "input_text"}
-	for i, wantType := range wantTypes {
-		if got := content[i].Get("type").String(); got != wantType {
-			t.Fatalf("content[%d].type = %q, want %q. Output: %s", i, got, wantType, result)
+		wantTypes := []string{"input_text", "input_file", "input_text"}
+		for i, wantType := range wantTypes {
+			Expect(
+				content[i].Get("type").String(),
+			).To(Equal(wantType), "content[%d].type = %q, want %q. Output: %s", i, content[i].Get("type").String(), wantType, result)
 		}
-	}
-	if got := content[0].Get("text").String(); got != "before" {
-		t.Fatalf("content[0].text = %q, want %q", got, "before")
-	}
-	if got := content[1].Get("file_data").String(); got != "data:application/pdf;base64,JVBERi0xLjQK" {
-		t.Fatalf("content[1].file_data = %q, want PDF data URL", got)
-	}
-	if got := content[1].Get("filename").String(); got != "document.pdf" {
-		t.Fatalf("content[1].filename = %q, want %q", got, "document.pdf")
-	}
-	if got := content[2].Get("text").String(); got != "after" {
-		t.Fatalf("content[2].text = %q, want %q", got, "after")
-	}
-}
+		Expect(content[0].Get("text").String()).To(Equal("before"))
+		Expect(
+			content[1].Get("file_data").String(),
+		).To(Equal("data:application/pdf;base64,JVBERi0xLjQK"))
+		Expect(content[1].Get("filename").String()).To(Equal("document.pdf"))
+		Expect(content[2].Get("text").String()).To(Equal("after"))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_PreservesContentOrderAcrossToolAndReasoningItems(
-	t *testing.T,
-) {
-	signature := validCodexReasoningSignature()
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Preserves Content Order Across Tool And Reasoning Items", func() {
+		signature := validCodexReasoningSignature()
+		inputJSON := `{
 		"system": "system rules",
 		"messages": [
 			{"role":"assistant","content":[
@@ -827,68 +780,53 @@ func TestConvertClaudeRequestToCodex_PreservesContentOrderAcrossToolAndReasoning
 		"tools": [{"name":"lookup","input_schema":{"type":"object"}}]
 	}`
 
-	result, _ := ConvertClaudeRequestToCodex("gpt-5.4", []byte(inputJSON), false)
-	inputs := ojson.GetBytesNoCopy(result, "input").Array()
-	if len(inputs) != 8 {
-		t.Fatalf("got %d input items, want 8. Output: %s", len(inputs), result)
-	}
+		result, _ := ConvertClaudeRequestToCodex("gpt-5.4", []byte(inputJSON), false)
+		inputs := ojson.GetBytesNoCopy(result, "input").Array()
+		Expect(inputs).To(HaveLen(8), "got %d input items, want 8. Output: %s", len(inputs), result)
 
-	wantTypes := []string{
-		"message",
-		"message",
-		"reasoning",
-		"message",
-		"function_call",
-		"message",
-		"function_call_output",
-		"message",
-	}
-	for i := 0; i < len(wantTypes); i++ {
-		if got := inputs[i].Get("type").String(); got != wantTypes[i] {
-			t.Fatalf("input[%d].type = %q, want %q. Output: %s", i, got, wantTypes[i], result)
+		wantTypes := []string{
+			"message",
+			"message",
+			"reasoning",
+			"message",
+			"function_call",
+			"message",
+			"function_call_output",
+			"message",
 		}
-	}
+		for i := 0; i < len(wantTypes); i++ {
+			Expect(
+				inputs[i].Get("type").String(),
+			).To(Equal(wantTypes[i]), "input[%d].type = %q, want %q. Output: %s", i, inputs[i].Get("type").String(), wantTypes[i], result)
+		}
 
-	if got := inputs[1].Get("content.0.text").String(); got != "before reasoning" {
-		t.Fatalf("input[1] text = %q, want before reasoning", got)
-	}
-	if got := inputs[3].Get("content.0.text").String(); got != "before tool" {
-		t.Fatalf("input[3] text = %q, want before tool", got)
-	}
-	if got := inputs[5].Get("content.0.text").String(); got != "after tool" {
-		t.Fatalf("input[5] text = %q, want after tool", got)
-	}
-	if got := inputs[6].Get("output.0.type").String(); got != "input_text" {
-		t.Fatalf("tool result output.0.type = %q, want input_text", got)
-	}
-	if got := inputs[6].Get("output.1.image_url").String(); got != "data:image/png;base64,aW1hZ2U=" {
-		t.Fatalf("tool result image_url = %q, want data URL", got)
-	}
-	if got := inputs[7].Get("content.0.text").String(); got != "continue" {
-		t.Fatalf("input[7] text = %q, want continue", got)
-	}
-}
+		Expect(inputs[1].Get("content.0.text").String()).To(Equal("before reasoning"))
+		Expect(inputs[3].Get("content.0.text").String()).To(Equal("before tool"))
+		Expect(inputs[5].Get("content.0.text").String()).To(Equal("after tool"))
+		Expect(inputs[6].Get("output.0.type").String()).To(Equal("input_text"))
+		Expect(
+			inputs[6].Get("output.1.image_url").String(),
+		).To(Equal("data:image/png;base64,aW1hZ2U="))
+		Expect(inputs[7].Get("content.0.text").String()).To(Equal("continue"))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_AssistantGrokSignatureToReasoningItem(t *testing.T) {
-	signature := "HmlYdr2aCAqCYP/m9mr8PS6KOsdMs72FGDigmydR+Jsmuv8KX97yWPlbOwmXJgWn0CbHaCacdQD3+n5EvpgLfPNmafS3kdICBjRuDf4bzHy7uBiUhNVhqPtp/ee1y9q4imPE4LYgD1VZ4J+bp9mTeqA1+nC9Oue58CiNEMV9SVaGenCD+aBnVuSTzQhD32Y+68i6HLJW0Dx6ifaRfb8hxYtA/sPM+/FTvAMW11nRho5a2BBSkpnzfqqAz/e/vGJ77/bygpXM823QA9wL9i0X"
-	payload := []byte(
-		`{"model":"grok-4.5","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
-
-	out, _ := ConvertClaudeRequestToCodex("grok-4.5", payload, false)
-	reasoning := ojson.GetBytesNoCopy(out, "input.0")
-	if reasoning.Get("type").String() != "reasoning" {
-		t.Fatalf(
-			"input.0 type = %q, want reasoning; output=%s",
-			reasoning.Get("type").String(),
-			out,
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Assistant Grok Signature To Reasoning Item", func() {
+		signature := "HmlYdr2aCAqCYP/m9mr8PS6KOsdMs72FGDigmydR+Jsmuv8KX97yWPlbOwmXJgWn0CbHaCacdQD3+n5EvpgLfPNmafS3kdICBjRuDf4bzHy7uBiUhNVhqPtp/ee1y9q4imPE4LYgD1VZ4J+bp9mTeqA1+nC9Oue58CiNEMV9SVaGenCD+aBnVuSTzQhD32Y+68i6HLJW0Dx6ifaRfb8hxYtA/sPM+/FTvAMW11nRho5a2BBSkpnzfqqAz/e/vGJ77/bygpXM823QA9wL9i0X"
+		payload := []byte(
+			`{"model":"grok-4.5","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
 		)
-	}
-	if got := reasoning.Get("encrypted_content").String(); got != signature {
-		t.Fatalf("encrypted_content = %q, want Grok signature", got)
-	}
-}
+		payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
+
+		out, _ := ConvertClaudeRequestToCodex("grok-4.5", payload, false)
+		reasoning := ojson.GetBytesNoCopy(out, "input.0")
+		Expect(
+			reasoning.Get("type").String(),
+		).To(Equal("reasoning"), "input.0 type = %q, want reasoning; output=%s", reasoning.Get("type").String(), out)
+		Expect(reasoning.Get("encrypted_content").String()).To(Equal(signature))
+	})
+})
 
 func testMetaClaudeSignature() string {
 	// Shape-valid synthetic Meta envelope; no captured value is embedded.
@@ -899,159 +837,148 @@ func testMetaClaudeSignature() string {
 	return signature
 }
 
-func TestConvertClaudeRequestToCodex_AssistantMetaSignatureToReasoningItem(t *testing.T) {
-	signature := testMetaClaudeSignature()
-	payload := []byte(
-		`{"model":"muse-spark-1.3","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Assistant Meta Signature To Reasoning Item", func() {
+		signature := testMetaClaudeSignature()
+		payload := []byte(
+			`{"model":"muse-spark-1.3","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
+		)
+		payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
 
-	out, _ := ConvertClaudeRequestToCodex("muse-spark-1.3", payload, false)
-	reasoning := ojson.GetBytesNoCopy(out, "input.0")
-	if reasoning.Get("type").String() != "reasoning" {
-		t.Fatalf(
-			"input.0 type = %q, want reasoning; output=%s",
+		out, _ := ConvertClaudeRequestToCodex("muse-spark-1.3", payload, false)
+		reasoning := ojson.GetBytesNoCopy(out, "input.0")
+		Expect(
 			reasoning.Get("type").String(),
-			out,
+		).To(Equal("reasoning"), "input.0 type = %q, want reasoning; output=%s", reasoning.Get("type").String(), out)
+		Expect(reasoning.Get("encrypted_content").String()).To(Equal(signature))
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Ignores Meta Signature For Non Meta Targets", func() {
+		signature := testMetaClaudeSignature()
+		payload := []byte(
+			`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
 		)
-	}
-	if got := reasoning.Get("encrypted_content").String(); got != signature {
-		t.Fatalf("encrypted_content = %q, want Meta signature", got)
-	}
-}
+		payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
 
-func TestConvertClaudeRequestToCodex_IgnoresMetaSignatureForNonMetaTargets(t *testing.T) {
-	signature := testMetaClaudeSignature()
-	payload := []byte(
-		`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
-
-	for _, modelName := range []string{"gpt-5.4", "claude-sonnet-4-6", "grok-4.5"} {
-		t.Run(modelName, func(t *testing.T) {
-			out, _ := ConvertClaudeRequestToCodex(modelName, payload, false)
-			if got := countRequestInputItemsByType(out, "reasoning"); got != 0 {
-				t.Fatalf("got %d reasoning items for non-Meta target, want 0; output=%s", got, out)
-			}
-		})
-	}
-}
-
-func TestConvertClaudeRequestToCodex_AssistantRoutedMetaSignatureToReasoningItem(t *testing.T) {
-	// OpenRouter serves Meta Muse models and appends a dot-delimited
-	// alphanumeric suffix to the native envelope; the full value must replay
-	// verbatim.
-	signature := testMetaClaudeSignature() + "." + strings.Repeat("Ab3", 23)[:67]
-	payload := []byte(
-		`{"model":"meta/muse-wonder","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
-
-	out, _ := ConvertClaudeRequestToCodex("meta/muse-wonder", payload, false)
-	reasoning := ojson.GetBytesNoCopy(out, "input.0")
-	if reasoning.Get("type").String() != "reasoning" {
-		t.Fatalf(
-			"input.0 type = %q, want reasoning; output=%s",
-			reasoning.Get("type").String(),
-			out,
-		)
-	}
-	if got := reasoning.Get("encrypted_content").String(); got != signature {
-		t.Fatalf("encrypted_content = %q, want routed Meta signature verbatim", got)
-	}
-
-	out, _ = ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-	if got := countRequestInputItemsByType(out, "reasoning"); got != 0 {
-		t.Fatalf("got %d reasoning items for non-Meta target, want 0; output=%s", got, out)
-	}
-
-	// A foreign GPT signature must not be replayed when the target is a Meta Muse model.
-	gptPayload := []byte(
-		`{"model":"muse-spark-1.3","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	gptPayload, _ = ojson.SetBytes(
-		gptPayload,
-		"messages.0.content.0.signature",
-		validCodexReasoningSignature(),
-	)
-	out, _ = ConvertClaudeRequestToCodex("muse-spark-1.3", gptPayload, false)
-	if got := countRequestInputItemsByType(out, "reasoning"); got != 0 {
-		t.Fatalf(
-			"got %d reasoning items for GPT signature on Meta target, want 0; output=%s",
-			got,
-			out,
-		)
-	}
-
-	// When modelName is an unmapped upstream deployment alias, the client-requested
-	// Meta Muse model in the payload preserves Meta signatures.
-	aliasOut, _ := ConvertClaudeRequestToCodex("deployment-123", payload, false)
-	if got := countRequestInputItemsByType(aliasOut, "reasoning"); got != 1 {
-		t.Fatalf("got %d reasoning items for aliased Meta target, want 1; output=%s", got, aliasOut)
-	}
-}
-
-func TestConvertClaudeRequestToCodex_ResolvesReplayTargetModelOncePerRequest(t *testing.T) {
-	if raceDetectorEnabled {
-		t.Skip("allocation budgets are not meaningful with race detector instrumentation")
-	}
-
-	const thinkingBlocks = 64
-	var body strings.Builder
-	body.WriteString(`{"messages":[{"role":"assistant","content":[`)
-	for i := 0; i < thinkingBlocks; i++ {
-		if i > 0 {
-			body.WriteByte(',')
+		for _, modelName := range []string{"gpt-5.4", "claude-sonnet-4-6", "grok-4.5"} {
+			It(modelName, func() {
+				out, _ := ConvertClaudeRequestToCodex(modelName, payload, false)
+				Expect(
+					countRequestInputItemsByType(out, "reasoning"),
+				).To(Equal(0), "got %d reasoning items for non-Meta target, want 0; output=%s", countRequestInputItemsByType(out, "reasoning"), out)
+			})
 		}
-		body.WriteString(`{"type":"thinking","thinking":"step","signature":"x"}`)
-	}
-	body.WriteString(`,{"type":"text","text":"done"}]}],"model":"MY-DEPLOYMENT"}`)
-	payload := []byte(body.String())
-
-	mappedAllocs := testing.AllocsPerRun(20, func() {
-		_, _ = ConvertClaudeRequestToCodex("gpt-5", payload, false)
 	})
-	unmappedAllocs := testing.AllocsPerRun(20, func() {
-		_, _ = ConvertClaudeRequestToCodex("my-deployment", payload, false)
-	})
+})
 
-	extraAllocs := unmappedAllocs - mappedAllocs
-	if extraAllocs > 4 {
-		t.Fatalf(
-			"unmapped model allocated %v more times than mapped model across %d thinking blocks (unmapped=%v, mapped=%v); expected O(1) target model resolution per request",
-			extraAllocs,
-			thinkingBlocks,
-			unmappedAllocs,
-			mappedAllocs,
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Assistant Routed Meta Signature To Reasoning Item", func() {
+		// OpenRouter serves Meta Muse models and appends a dot-delimited
+		// alphanumeric suffix to the native envelope; the full value must replay
+		// verbatim.
+		signature := testMetaClaudeSignature() + "." + strings.Repeat("Ab3", 23)[:67]
+		payload := []byte(
+			`{"model":"meta/muse-wonder","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
 		)
-	}
-}
+		payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
 
-func TestConvertClaudeRequestToCodex_IgnoresGrokSignatureForNonGrokTargets(t *testing.T) {
-	signature := "HmlYdr2aCAqCYP/m9mr8PS6KOsdMs72FGDigmydR+Jsmuv8KX97yWPlbOwmXJgWn0CbHaCacdQD3+n5EvpgLfPNmafS3kdICBjRuDf4bzHy7uBiUhNVhqPtp/ee1y9q4imPE4LYgD1VZ4J+bp9mTeqA1+nC9Oue58CiNEMV9SVaGenCD+aBnVuSTzQhD32Y+68i6HLJW0Dx6ifaRfb8hxYtA/sPM+/FTvAMW11nRho5a2BBSkpnzfqqAz/e/vGJ77/bygpXM823QA9wL9i0X"
-	payload := []byte(
-		`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
-	)
-	payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
+		out, _ := ConvertClaudeRequestToCodex("meta/muse-wonder", payload, false)
+		reasoning := ojson.GetBytesNoCopy(out, "input.0")
+		Expect(
+			reasoning.Get("type").String(),
+		).To(Equal("reasoning"), "input.0 type = %q, want reasoning; output=%s", reasoning.Get("type").String(), out)
+		Expect(reasoning.Get("encrypted_content").String()).To(Equal(signature))
 
-	for _, modelName := range []string{"gpt-5.4", "claude-sonnet-4-6"} {
-		t.Run(modelName, func(t *testing.T) {
-			out, _ := ConvertClaudeRequestToCodex(modelName, payload, false)
-			if got := countRequestInputItemsByType(out, "reasoning"); got != 0 {
-				t.Fatalf("got %d reasoning items for non-Grok target, want 0; output=%s", got, out)
+		out, _ = ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+		Expect(
+			countRequestInputItemsByType(out, "reasoning"),
+		).To(Equal(0), "got %d reasoning items for non-Meta target, want 0; output=%s", countRequestInputItemsByType(out, "reasoning"), out)
+
+		// A foreign GPT signature must not be replayed when the target is a Meta Muse model.
+		gptPayload := []byte(
+			`{"model":"muse-spark-1.3","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
+		)
+		gptPayload, _ = ojson.SetBytes(
+			gptPayload,
+			"messages.0.content.0.signature",
+			validCodexReasoningSignature(),
+		)
+		out, _ = ConvertClaudeRequestToCodex("muse-spark-1.3", gptPayload, false)
+		Expect(
+			countRequestInputItemsByType(out, "reasoning"),
+		).To(Equal(0), "got %d reasoning items for GPT signature on Meta target, want 0; output=%s", countRequestInputItemsByType(out, "reasoning"), out)
+
+		// When modelName is an unmapped upstream deployment alias, the client-requested
+		// Meta Muse model in the payload preserves Meta signatures.
+		aliasOut, _ := ConvertClaudeRequestToCodex("deployment-123", payload, false)
+		Expect(
+			countRequestInputItemsByType(aliasOut, "reasoning"),
+		).To(Equal(1), "got %d reasoning items for aliased Meta target, want 1; output=%s", countRequestInputItemsByType(aliasOut, "reasoning"), aliasOut)
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Resolves Replay Target Model Once Per Request", func() {
+		if raceDetectorEnabled {
+			Skip("allocation budgets are not meaningful with race detector instrumentation")
+		}
+
+		const thinkingBlocks = 64
+		var body strings.Builder
+		body.WriteString(`{"messages":[{"role":"assistant","content":[`)
+		for i := 0; i < thinkingBlocks; i++ {
+			if i > 0 {
+				body.WriteByte(',')
 			}
-		})
-	}
-}
+			body.WriteString(`{"type":"thinking","thinking":"step","signature":"x"}`)
+		}
+		body.WriteString(`,{"type":"text","text":"done"}]}],"model":"MY-DEPLOYMENT"}`)
+		payload := []byte(body.String())
 
-func TestConvertClaudeRequestToCodex_IgnoresNonCodexThinkingSignatures(t *testing.T) {
-	tests := []struct {
-		name      string
-		inputJSON string
-	}{
-		{
-			name: "Ignore user thinking even with Codex-shaped signature",
-			inputJSON: `{
+		mappedAllocs := testing.AllocsPerRun(20, func() {
+			_, _ = ConvertClaudeRequestToCodex("gpt-5", payload, false)
+		})
+		unmappedAllocs := testing.AllocsPerRun(20, func() {
+			_, _ = ConvertClaudeRequestToCodex("my-deployment", payload, false)
+		})
+
+		extraAllocs := unmappedAllocs - mappedAllocs
+		Expect(
+			extraAllocs,
+		).To(BeNumerically("<=", 4), "unmapped model allocated %v more times than mapped model across %d thinking blocks (unmapped=%v, mapped=%v); expected O(1) target model resolution per request", extraAllocs, thinkingBlocks, unmappedAllocs, mappedAllocs)
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Ignores Grok Signature For Non Grok Targets", func() {
+		signature := "HmlYdr2aCAqCYP/m9mr8PS6KOsdMs72FGDigmydR+Jsmuv8KX97yWPlbOwmXJgWn0CbHaCacdQD3+n5EvpgLfPNmafS3kdICBjRuDf4bzHy7uBiUhNVhqPtp/ee1y9q4imPE4LYgD1VZ4J+bp9mTeqA1+nC9Oue58CiNEMV9SVaGenCD+aBnVuSTzQhD32Y+68i6HLJW0Dx6ifaRfb8hxYtA/sPM+/FTvAMW11nRho5a2BBSkpnzfqqAz/e/vGJ77/bygpXM823QA9wL9i0X"
+		payload := []byte(
+			`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"summary","signature":""},{"type":"text","text":"answer"}]},{"role":"user","content":"next"}]}`,
+		)
+		payload, _ = ojson.SetBytes(payload, "messages.0.content.0.signature", signature)
+
+		for _, modelName := range []string{"gpt-5.4", "claude-sonnet-4-6"} {
+			It(modelName, func() {
+				out, _ := ConvertClaudeRequestToCodex(modelName, payload, false)
+				Expect(
+					countRequestInputItemsByType(out, "reasoning"),
+				).To(Equal(0), "got %d reasoning items for non-Grok target, want 0; output=%s", countRequestInputItemsByType(out, "reasoning"), out)
+			})
+		}
+	})
+})
+
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Ignores Non Codex Thinking Signatures", func() {
+		tests := []struct {
+			name      string
+			inputJSON string
+		}{
+			{
+				name: "Ignore user thinking even with Codex-shaped signature",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"messages": [
 					{
@@ -1070,10 +997,10 @@ func TestConvertClaudeRequestToCodex_IgnoresNonCodexThinkingSignatures(t *testin
 					}
 				]
 			}`,
-		},
-		{
-			name: "Ignore Anthropic native signature",
-			inputJSON: `{
+			},
+			{
+				name: "Ignore Anthropic native signature",
+				inputJSON: `{
 				"model": "claude-3-opus",
 				"messages": [
 					{
@@ -1092,18 +1019,19 @@ func TestConvertClaudeRequestToCodex_IgnoresNonCodexThinkingSignatures(t *testin
 					}
 				]
 			}`,
-		},
-	}
+			},
+		}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
-			if got := countRequestInputItemsByType(result, "reasoning"); got != 0 {
-				t.Fatalf("got %d reasoning items, want 0. Output: %s", got, string(result))
-			}
-		})
-	}
-}
+		for _, tt := range tests {
+			It(tt.name, func() {
+				result, _ := ConvertClaudeRequestToCodex("test-model", []byte(tt.inputJSON), false)
+				Expect(
+					countRequestInputItemsByType(result, "reasoning"),
+				).To(Equal(0), "got %d reasoning items, want 0. Output: %s", countRequestInputItemsByType(result, "reasoning"), string(result))
+			})
+		}
+	})
+})
 
 func countRequestInputItemsByType(result []byte, itemType string) int {
 	count := 0
@@ -1123,9 +1051,10 @@ func validCodexReasoningSignature() string {
 	return base64.URLEncoding.EncodeToString(raw)
 }
 
-func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
-	t.Run("Valid json_schema format", func(t *testing.T) {
-		payload := []byte(`{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Output Config Format", func() {
+		It("Valid json_schema format", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"max_tokens": 128,
 			"messages": [
@@ -1146,28 +1075,22 @@ func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
 			}
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
 
-		if !root.Get("text.format").Exists() {
-			t.Fatalf("expected text.format in translated payload, got: %s", translated)
-		}
-		if got := root.Get("text.format.type").String(); got != "json_schema" {
-			t.Errorf("expected text.format.type to be 'json_schema', got %q", got)
-		}
-		if got := root.Get("text.format.name").String(); got != "cli_proxy_structured_output" {
-			t.Errorf("expected text.format.name to be 'cli_proxy_structured_output', got %q", got)
-		}
-		if got := root.Get("text.format.strict").Bool(); !got {
-			t.Errorf("expected text.format.strict to be true, got %v", got)
-		}
-		if got := root.Get("text.format.schema.properties.answer.type").String(); got != "string" {
-			t.Errorf("expected schema.properties.answer.type to be 'string', got %q", got)
-		}
-	})
+			Expect(
+				root.Get("text.format").Exists(),
+			).To(BeTrue(), "expected text.format in translated payload, got: %s", translated)
+			Expect(root.Get("text.format.type").String()).To(Equal("json_schema"))
+			Expect(root.Get("text.format.name").String()).To(Equal("cli_proxy_structured_output"))
+			Expect(root.Get("text.format.strict").Bool()).To(BeTrue())
+			Expect(
+				root.Get("text.format.schema.properties.answer.type").String(),
+			).To(Equal("string"))
+		})
 
-	t.Run("Valid json_schema format with custom name and strict false", func(t *testing.T) {
-		payload := []byte(`{
+		It("Valid json_schema format with custom name and strict false", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"messages": [
 				{"role": "user", "content": "hello"}
@@ -1184,34 +1107,30 @@ func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
 			}
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
 
-		if got := root.Get("text.format.name").String(); got != "custom_schema" {
-			t.Errorf("expected text.format.name to be 'custom_schema', got %q", got)
-		}
-		if got := root.Get("text.format.strict").Bool(); got != false {
-			t.Errorf("expected text.format.strict to be false, got %v", got)
-		}
-	})
+			Expect(root.Get("text.format.name").String()).To(Equal("custom_schema"))
+			Expect(root.Get("text.format.strict").Bool()).To(BeFalse())
+		})
 
-	t.Run("No output_config.format", func(t *testing.T) {
-		payload := []byte(`{
+		It("No output_config.format", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"messages": [
 				{"role": "user", "content": "hello"}
 			]
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
-		if root.Get("text.format").Exists() {
-			t.Fatalf("expected no text.format in translated payload, got: %s", translated)
-		}
-	})
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
+			Expect(
+				root.Get("text.format").Exists(),
+			).To(BeFalse(), "expected no text.format in translated payload, got: %s", translated)
+		})
 
-	t.Run("output_config with effort only", func(t *testing.T) {
-		payload := []byte(`{
+		It("output_config with effort only", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"output_config": {"effort": "high"},
 			"messages": [
@@ -1219,18 +1138,16 @@ func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
 			]
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
-		if root.Get("text.format").Exists() {
-			t.Fatalf("expected no text.format in translated payload, got: %s", translated)
-		}
-		if got := root.Get("reasoning.effort").String(); got != "high" {
-			t.Errorf("expected reasoning.effort to be 'high', got %q", got)
-		}
-	})
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
+			Expect(
+				root.Get("text.format").Exists(),
+			).To(BeFalse(), "expected no text.format in translated payload, got: %s", translated)
+			Expect(root.Get("reasoning.effort").String()).To(Equal("high"))
+		})
 
-	t.Run("json_schema with optional property downgrades strict", func(t *testing.T) {
-		payload := []byte(`{
+		It("json_schema with optional property downgrades strict", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"messages": [
 				{"role": "user", "content": "hello"}
@@ -1253,22 +1170,16 @@ func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
 			}
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
-		if got := root.Get("text.format.strict").Bool(); got != false {
-			t.Errorf(
-				"expected text.format.strict to be false for non-strict-compatible schema, got %v (%s)",
-				got,
-				translated,
-			)
-		}
-		if got := root.Get("text.format.name").String(); got != "cli_proxy_structured_output" {
-			t.Errorf("expected text.format.name to be preserved, got %q", got)
-		}
-	})
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
+			Expect(
+				root.Get("text.format.strict").Bool(),
+			).To(BeFalse(), "expected text.format.strict to be false for non-strict-compatible schema, got %v (%s)", root.Get("text.format.strict").Bool(), translated)
+			Expect(root.Get("text.format.name").String()).To(Equal("cli_proxy_structured_output"))
+		})
 
-	t.Run("json_schema fully required keeps strict", func(t *testing.T) {
-		payload := []byte(`{
+		It("json_schema fully required keeps strict", func() {
+			payload := []byte(`{
 			"model": "gpt-5.4",
 			"messages": [
 				{"role": "user", "content": "hello"}
@@ -1288,20 +1199,18 @@ func TestConvertClaudeRequestToCodex_OutputConfigFormat(t *testing.T) {
 			}
 		}`)
 
-		translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
-		root := util.ParseGJSONBytesNoCopy(translated)
-		if got := root.Get("text.format.strict").Bool(); !got {
-			t.Errorf(
-				"expected text.format.strict to stay true for strict-compatible schema, got %v (%s)",
-				got,
-				translated,
-			)
-		}
+			translated, _ := ConvertClaudeRequestToCodex("gpt-5.4", payload, false)
+			root := util.ParseGJSONBytesNoCopy(translated)
+			Expect(
+				root.Get("text.format.strict").Bool(),
+			).To(BeTrue(), "expected text.format.strict to stay true for strict-compatible schema, got %v (%s)", root.Get("text.format.strict").Bool(), translated)
+		})
 	})
-}
+})
 
-func TestNormalizeToolParameters_StripsNestedSchemaAndId(t *testing.T) {
-	input := `{
+var _ = Describe("NormalizeToolParameters", func() {
+	It("Strips Nested Schema And Id", func() {
+		input := `{
 		"type": "object",
 		"$schema": "http://json-schema.org/draft-07/schema#",
 		"$id": "https://example.invalid/root",
@@ -1331,58 +1240,42 @@ func TestNormalizeToolParameters_StripsNestedSchemaAndId(t *testing.T) {
 		"required": ["q"]
 	}`
 
-	got := normalizeToolParameters(input)
-	parsed := ojson.Parse(got)
+		got := normalizeToolParameters(input)
+		parsed := ojson.Parse(got)
 
-	if parsed.Get("$schema").Exists() {
-		t.Errorf("expected root $schema to be removed, got %v", parsed.Get("$schema").Raw)
-	}
-	if parsed.Get("$id").Exists() {
-		t.Errorf("expected root $id to be removed, got %v", parsed.Get("$id").Raw)
-	}
-	if parsed.Get("properties.q.$schema").Exists() {
-		t.Errorf(
-			"expected properties.q.$schema to be removed, got %v",
-			parsed.Get("properties.q.$schema").Raw,
-		)
-	}
-	if parsed.Get("properties.q.$id").Exists() {
-		t.Errorf(
-			"expected properties.q.$id to be removed, got %v",
-			parsed.Get("properties.q.$id").Raw,
-		)
-	}
-	if parsed.Get("properties.tags.items.$id").Exists() {
-		t.Errorf(
-			"expected properties.tags.items.$id to be removed, got %v",
-			parsed.Get("properties.tags.items.$id").Raw,
-		)
-	}
-	if parsed.Get("properties.mode.anyOf.0.$schema").Exists() {
-		t.Errorf(
-			"expected properties.mode.anyOf.0.$schema to be removed, got %v",
-			parsed.Get("properties.mode.anyOf.0.$schema").Raw,
-		)
-	}
-	if parsed.Get("$defs.hint.$id").Exists() {
-		t.Errorf("expected $defs.hint.$id to be removed, got %v", parsed.Get("$defs.hint.$id").Raw)
-	}
-	if parsed.Get("properties.refField.$ref").String() != "#/$defs/hint" {
-		t.Errorf(
-			"expected $ref to be preserved, got %v",
-			parsed.Get("properties.refField.$ref").Raw,
-		)
-	}
-	if parsed.Get("properties.q.type").String() != "string" {
-		t.Errorf(
-			"expected properties.q.type to be 'string', got %v",
-			parsed.Get("properties.q.type").Raw,
-		)
-	}
-}
+		Expect(
+			parsed.Get("$schema").Exists(),
+		).To(BeFalse(), "expected root $schema to be removed, got %v", parsed.Get("$schema").Raw)
+		Expect(
+			parsed.Get("$id").Exists(),
+		).To(BeFalse(), "expected root $id to be removed, got %v", parsed.Get("$id").Raw)
+		Expect(
+			parsed.Get("properties.q.$schema").Exists(),
+		).To(BeFalse(), "expected properties.q.$schema to be removed, got %v", parsed.Get("properties.q.$schema").Raw)
+		Expect(
+			parsed.Get("properties.q.$id").Exists(),
+		).To(BeFalse(), "expected properties.q.$id to be removed, got %v", parsed.Get("properties.q.$id").Raw)
+		Expect(
+			parsed.Get("properties.tags.items.$id").Exists(),
+		).To(BeFalse(), "expected properties.tags.items.$id to be removed, got %v", parsed.Get("properties.tags.items.$id").Raw)
+		Expect(
+			parsed.Get("properties.mode.anyOf.0.$schema").Exists(),
+		).To(BeFalse(), "expected properties.mode.anyOf.0.$schema to be removed, got %v", parsed.Get("properties.mode.anyOf.0.$schema").Raw)
+		Expect(
+			parsed.Get("$defs.hint.$id").Exists(),
+		).To(BeFalse(), "expected $defs.hint.$id to be removed, got %v", parsed.Get("$defs.hint.$id").Raw)
+		Expect(
+			parsed.Get("properties.refField.$ref").String(),
+		).To(Equal("#/$defs/hint"), "expected $ref to be preserved, got %v", parsed.Get("properties.refField.$ref").Raw)
+		Expect(
+			parsed.Get("properties.q.type").String(),
+		).To(Equal("string"), "expected properties.q.type to be 'string', got %v", parsed.Get("properties.q.type").Raw)
+	})
+})
 
-func TestNormalizeToolParameters_PreservesPropertyNamesAndLiteralData(t *testing.T) {
-	input := `{
+var _ = Describe("NormalizeToolParameters", func() {
+	It("Preserves Property Names And Literal Data", func() {
+		input := `{
 		"type": "object",
 		"properties": {
 			"$schema": {
@@ -1402,48 +1295,44 @@ func TestNormalizeToolParameters_PreservesPropertyNamesAndLiteralData(t *testing
 		}
 	}`
 
-	got := normalizeToolParameters(input)
-	parsed := ojson.Parse(got)
+		got := normalizeToolParameters(input)
+		parsed := ojson.Parse(got)
 
-	if !parsed.Get("properties.$schema").Exists() {
-		t.Errorf("expected property named '$schema' to be preserved")
-	}
-	if parsed.Get("properties.$schema.$schema").Exists() {
-		t.Errorf("expected properties.$schema.$schema dialect keyword to be removed")
-	}
-	if parsed.Get("properties.$schema.$id").Exists() {
-		t.Errorf("expected properties.$schema.$id dialect keyword to be removed")
-	}
-	if !parsed.Get("properties.$id").Exists() {
-		t.Errorf("expected property named '$id' to be preserved")
-	}
-	if gotDefaultID := parsed.Get("properties.config.default.$id").String(); gotDefaultID != "default-id-123" {
-		t.Errorf("expected literal default.$id to be preserved, got %q", gotDefaultID)
-	}
+		Expect(
+			parsed.Get("properties.$schema").Exists(),
+		).To(BeTrue(), "expected property named '$schema' to be preserved")
+		Expect(
+			parsed.Get("properties.$schema.$schema").Exists(),
+		).To(BeFalse(), "expected properties.$schema.$schema dialect keyword to be removed")
+		Expect(
+			parsed.Get("properties.$schema.$id").Exists(),
+		).To(BeFalse(), "expected properties.$schema.$id dialect keyword to be removed")
+		Expect(
+			parsed.Get("properties.$id").Exists(),
+		).To(BeTrue(), "expected property named '$id' to be preserved")
+		Expect(parsed.Get("properties.config.default.$id").String()).To(Equal("default-id-123"))
 
-	// Test empty / null / invalid fallback
-	if emptyGot := normalizeToolParameters(""); emptyGot != `{"type":"object","properties":{}}` {
-		t.Errorf("expected empty string to normalize to empty object schema, got %s", emptyGot)
-	}
-	if nullGot := normalizeToolParameters("null"); nullGot != `{"type":"object","properties":{}}` {
-		t.Errorf("expected null to normalize to empty object schema, got %s", nullGot)
-	}
+		// Test empty / null / invalid fallback
+		Expect(normalizeToolParameters("")).To(Equal(`{"type":"object","properties":{}}`))
+		Expect(normalizeToolParameters("null")).To(Equal(`{"type":"object","properties":{}}`))
 
-	// Test array union type preservation (e.g. ["object", "null"])
-	unionInput := `{"type": ["object", "null"]}`
-	unionGot := normalizeToolParameters(unionInput)
-	unionParsed := ojson.Parse(unionGot)
-	typeArr := unionParsed.Get("type").Array()
-	if len(typeArr) != 2 || typeArr[0].String() != "object" || typeArr[1].String() != "null" {
-		t.Errorf("expected union type array to be preserved, got %s", unionParsed.Get("type").Raw)
-	}
-	if !unionParsed.Get("properties").Exists() {
-		t.Errorf("expected properties to be added when object is part of union type")
-	}
-}
+		// Test array union type preservation (e.g. ["object", "null"])
+		unionInput := `{"type": ["object", "null"]}`
+		unionGot := normalizeToolParameters(unionInput)
+		unionParsed := ojson.Parse(unionGot)
+		typeArr := unionParsed.Get("type").Array()
+		Expect(
+			len(typeArr) != 2 || typeArr[0].String() != "object" || typeArr[1].String() != "null",
+		).To(BeFalse(), "expected union type array to be preserved, got %s", unionParsed.Get("type").Raw)
+		Expect(
+			unionParsed.Get("properties").Exists(),
+		).To(BeTrue(), "expected properties to be added when object is part of union type")
+	})
+})
 
-func TestConvertClaudeRequestToCodex_StripsNestedToolSchemaMeta(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Strips Nested Tool Schema Meta", func() {
+		inputJSON := `{
 		"model": "gpt-5",
 		"messages": [{"role": "user", "content": "hi"}],
 		"tools": [{
@@ -1477,52 +1366,34 @@ func TestConvertClaudeRequestToCodex_StripsNestedToolSchemaMeta(t *testing.T) {
 		}]
 	}`
 
-	translated, _ := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-	tools := ojson.GetBytesNoCopy(translated, "tools").Array()
-	if len(tools) == 0 {
-		t.Fatalf("expected tools in translated payload, got: %s", translated)
-	}
-	params := tools[0].Get("parameters")
-	if params.Get("$schema").Exists() {
-		t.Errorf(
-			"expected root parameters.$schema to be removed, got %v",
-			params.Get("$schema").Raw,
-		)
-	}
-	if params.Get("properties.q.$schema").Exists() {
-		t.Errorf(
-			"expected parameters.properties.q.$schema to be removed, got %v",
-			params.Get("properties.q.$schema").Raw,
-		)
-	}
-	if params.Get("properties.q.$id").Exists() {
-		t.Errorf(
-			"expected parameters.properties.q.$id to be removed, got %v",
-			params.Get("properties.q.$id").Raw,
-		)
-	}
-	if params.Get("properties.tags.items.$id").Exists() {
-		t.Errorf(
-			"expected parameters.properties.tags.items.$id to be removed, got %v",
-			params.Get("properties.tags.items.$id").Raw,
-		)
-	}
-	if params.Get("properties.mode.anyOf.0.$schema").Exists() {
-		t.Errorf(
-			"expected parameters.properties.mode.anyOf.0.$schema to be removed, got %v",
-			params.Get("properties.mode.anyOf.0.$schema").Raw,
-		)
-	}
-	if params.Get("$defs.hint.$id").Exists() {
-		t.Errorf(
-			"expected parameters.$defs.hint.$id to be removed, got %v",
-			params.Get("$defs.hint.$id").Raw,
-		)
-	}
-}
+		translated, _ := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+		tools := ojson.GetBytesNoCopy(translated, "tools").Array()
+		Expect(tools).NotTo(BeEmpty(), "expected tools in translated payload, got: %s", translated)
+		params := tools[0].Get("parameters")
+		Expect(
+			params.Get("$schema").Exists(),
+		).To(BeFalse(), "expected root parameters.$schema to be removed, got %v", params.Get("$schema").Raw)
+		Expect(
+			params.Get("properties.q.$schema").Exists(),
+		).To(BeFalse(), "expected parameters.properties.q.$schema to be removed, got %v", params.Get("properties.q.$schema").Raw)
+		Expect(
+			params.Get("properties.q.$id").Exists(),
+		).To(BeFalse(), "expected parameters.properties.q.$id to be removed, got %v", params.Get("properties.q.$id").Raw)
+		Expect(
+			params.Get("properties.tags.items.$id").Exists(),
+		).To(BeFalse(), "expected parameters.properties.tags.items.$id to be removed, got %v", params.Get("properties.tags.items.$id").Raw)
+		Expect(
+			params.Get("properties.mode.anyOf.0.$schema").Exists(),
+		).To(BeFalse(), "expected parameters.properties.mode.anyOf.0.$schema to be removed, got %v", params.Get("properties.mode.anyOf.0.$schema").Raw)
+		Expect(
+			params.Get("$defs.hint.$id").Exists(),
+		).To(BeFalse(), "expected parameters.$defs.hint.$id to be removed, got %v", params.Get("$defs.hint.$id").Raw)
+	})
+})
 
-func TestConvertClaudeRequestToCodex_StripsUnsupportedUnicodePropertyEscapePatterns(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Strips Unsupported Unicode Property Escape Patterns", func() {
+		inputJSON := `{
 		"model": "gpt-5.6",
 		"messages": [{"role": "user", "content": "hello"}],
 		"tools": [{
@@ -1574,66 +1445,47 @@ func TestConvertClaudeRequestToCodex_StripsUnsupportedUnicodePropertyEscapePatte
 		}]
 	}`
 
-	translated, _ := ConvertClaudeRequestToCodex("gpt-5.6", []byte(inputJSON), false)
-	tools := ojson.GetBytesNoCopy(translated, "tools").Array()
-	if len(tools) == 0 {
-		t.Fatalf("expected tools in translated payload, got: %s", translated)
-	}
-	params := tools[0].Get("parameters")
+		translated, _ := ConvertClaudeRequestToCodex("gpt-5.6", []byte(inputJSON), false)
+		tools := ojson.GetBytesNoCopy(translated, "tools").Array()
+		Expect(tools).NotTo(BeEmpty(), "expected tools in translated payload, got: %s", translated)
+		params := tools[0].Get("parameters")
 
-	// The \p{...} pattern on field must be removed to avoid Python re failure upstream
-	if params.Get("properties.field.pattern").Exists() {
-		t.Errorf(
-			"expected properties.field.pattern to be removed, got %v",
-			params.Get("properties.field.pattern").Raw,
-		)
-	}
-	// Other attributes on field must be preserved
-	if got := params.Get("properties.field.type").String(); got != "string" {
-		t.Errorf("expected properties.field.type == 'string', got %q", got)
-	}
-	if got := params.Get("properties.field.description").String(); got != "field to replace" {
-		t.Errorf("expected properties.field.description == 'field to replace', got %q", got)
-	}
+		// The \p{...} pattern on field must be removed to avoid Python re failure upstream
+		Expect(
+			params.Get("properties.field.pattern").Exists(),
+		).To(BeFalse(), "expected properties.field.pattern to be removed, got %v", params.Get("properties.field.pattern").Raw)
+		// Other attributes on field must be preserved
+		Expect(params.Get("properties.field.type").String()).To(Equal("string"))
+		Expect(params.Get("properties.field.description").String()).To(Equal("field to replace"))
 
-	// Valid patterns without unescaped \p must be preserved
-	if got := params.Get("properties.asset_id.pattern").String(); got != "^[0-9a-f]{32}$" {
-		t.Errorf("expected asset_id.pattern preserved, got %q", got)
-	}
-	if got := params.Get("properties.lookahead_safe.pattern").String(); got != "^(?!__.*__$).{1,200}$" {
-		t.Errorf("expected lookahead_safe.pattern preserved, got %q", got)
-	}
-	if got := params.Get("properties.literal_p.pattern").String(); got != "^\\\\p{Cc}$" {
-		t.Errorf("expected literal_p.pattern preserved, got %q", got)
-	}
+		// Valid patterns without unescaped \p must be preserved
+		Expect(params.Get("properties.asset_id.pattern").String()).To(Equal("^[0-9a-f]{32}$"))
+		Expect(
+			params.Get("properties.lookahead_safe.pattern").String(),
+		).To(Equal("^(?!__.*__$).{1,200}$"))
+		Expect(params.Get("properties.literal_p.pattern").String()).To(Equal("^\\\\p{Cc}$"))
 
-	// Nested object with \P{L}+ must have its pattern removed
-	if params.Get("properties.nested.properties.inner_field.pattern").Exists() {
-		t.Errorf(
-			"expected properties.nested.properties.inner_field.pattern to be removed, got %v",
-			params.Get("properties.nested.properties.inner_field.pattern").Raw,
-		)
-	}
-	if got := params.Get("properties.nested.properties.inner_field.type").String(); got != "string" {
-		t.Errorf("expected nested inner_field.type preserved, got %q", got)
-	}
+		// Nested object with \P{L}+ must have its pattern removed
+		Expect(
+			params.Get("properties.nested.properties.inner_field.pattern").Exists(),
+		).To(BeFalse(), "expected properties.nested.properties.inner_field.pattern to be removed, got %v", params.Get("properties.nested.properties.inner_field.pattern").Raw)
+		Expect(
+			params.Get("properties.nested.properties.inner_field.type").String(),
+		).To(Equal("string"))
 
-	// Union anyOf with \p{N}+ must have its pattern removed
-	if params.Get("properties.union_field.anyOf.0.pattern").Exists() {
-		t.Errorf(
-			"expected union_field.anyOf.0.pattern to be removed, got %v",
-			params.Get("properties.union_field.anyOf.0.pattern").Raw,
-		)
-	}
+		// Union anyOf with \p{N}+ must have its pattern removed
+		Expect(
+			params.Get("properties.union_field.anyOf.0.pattern").Exists(),
+		).To(BeFalse(), "expected union_field.anyOf.0.pattern to be removed, got %v", params.Get("properties.union_field.anyOf.0.pattern").Raw)
 
-	// Required array must be preserved
-	if got := params.Get("required.0").String(); got != "field" {
-		t.Errorf("expected required.0 == 'field', got %q", got)
-	}
-}
+		// Required array must be preserved
+		Expect(params.Get("required.0").String()).To(Equal("field"))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_StripsPatternPropertiesIncompatibleKeys(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Strips Pattern Properties Incompatible Keys", func() {
+		inputJSON := `{
 		"model": "gpt-5.6",
 		"messages": [{"role": "user", "content": "hello"}],
 		"tools": [{
@@ -1652,31 +1504,27 @@ func TestConvertClaudeRequestToCodex_StripsPatternPropertiesIncompatibleKeys(t *
 		}]
 	}`
 
-	translated, _ := ConvertClaudeRequestToCodex("gpt-5.6", []byte(inputJSON), false)
-	tools := ojson.GetBytesNoCopy(translated, "tools").Array()
-	if len(tools) == 0 {
-		t.Fatalf("expected tools in translated payload, got: %s", translated)
-	}
-	params := tools[0].Get("parameters")
+		translated, _ := ConvertClaudeRequestToCodex("gpt-5.6", []byte(inputJSON), false)
+		tools := ojson.GetBytesNoCopy(translated, "tools").Array()
+		Expect(tools).NotTo(BeEmpty(), "expected tools in translated payload, got: %s", translated)
+		params := tools[0].Get("parameters")
 
-	patternProps := params.Get("patternProperties").Map()
-	if _, exists := patternProps[`^\p{L}+$`]; exists {
-		t.Errorf(
+		patternProps := params.Get("patternProperties").Map()
+		Expect(patternProps).NotTo(HaveKey(`^\p{L}+$`),
 			"expected patternProperties key '^\\\\p{L}+$' to be removed, got: %s",
 			params.Get("patternProperties").Raw,
 		)
-	}
-	if _, exists := patternProps[`^[a-z]+$`]; !exists {
-		t.Errorf(
+		Expect(patternProps).To(HaveKey(`^[a-z]+$`),
 			"expected patternProperties key '^[a-z]+$' to be preserved, got: %s",
 			params.Get("patternProperties").Raw,
 		)
-	}
-}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_MidConversationToolAdditions(t *testing.T) {
-	longMCPTool := "mcp__very_long_server_name_for_testing__deliver_final_subagent_handback_report"
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Mid Conversation Tool Additions", func() {
+		longMCPTool := "mcp__very_long_server_name_for_testing__deliver_final_subagent_handback_report"
+		inputJSON := `{
 		"model": "gpt-6.1-sol",
 		"tools": [
 			{
@@ -1755,116 +1603,82 @@ func TestConvertClaudeRequestToCodex_MidConversationToolAdditions(t *testing.T) 
 		]
 	}`
 
-	translated, err := ConvertClaudeRequestToCodex("gpt-6.1-sol", []byte(inputJSON), false)
-	if err != nil {
-		t.Fatalf("ConvertClaudeRequestToCodex returned error: %v", err)
-	}
+		translated, err := ConvertClaudeRequestToCodex("gpt-6.1-sol", []byte(inputJSON), false)
+		Expect(err).NotTo(HaveOccurred())
 
-	// Top-level tools[] must include only non-deferred tools (Read) to preserve the prompt cache prefix.
-	topTools := ojson.GetBytesNoCopy(translated, "tools").Array()
-	if len(topTools) != 1 {
-		t.Fatalf(
-			"expected 1 top-level tool, got %d: %s",
-			len(topTools),
-			ojson.GetBytesNoCopy(translated, "tools").Raw,
-		)
-	}
-	if topTools[0].Get("name").String() != "Read" {
-		t.Fatalf("unexpected top-level tool name: %q", topTools[0].Get("name").String())
-	}
+		// Top-level tools[] must include only non-deferred tools (Read) to preserve the prompt cache prefix.
+		topTools := ojson.GetBytesNoCopy(translated, "tools").Array()
+		Expect(
+			topTools,
+		).To(HaveLen(1), "expected 1 top-level tool, got %d: %s", len(topTools), ojson.GetBytesNoCopy(translated, "tools").Raw)
+		Expect(
+			topTools[0].Get("name").String(),
+		).To(Equal("Read"), "unexpected top-level tool name: %q", topTools[0].Get("name").String())
 
-	// Expected input items:
-	// 0: message (user: "Start task")
-	// 1: message (user: "<system-reminder>...")
-	// 2: additional_tools (developer: SubagentHandback, deferred_lookup)
-	// 3: function_call (call_1)
-	// 4: function_call_output (call_1)
-	// 5: additional_tools (developer: shortened longMCPTool, deferred after function_call_output)
-	// 6: message (user: "Finish up")
-	inputs := ojson.GetBytesNoCopy(translated, "input").Array()
-	if len(inputs) != 7 {
-		t.Fatalf(
-			"expected 7 input items, got %d: %s",
-			len(inputs),
-			ojson.GetBytesNoCopy(translated, "input").Raw,
-		)
-	}
+		// Expected input items:
+		// 0: message (user: "Start task")
+		// 1: message (user: "<system-reminder>...")
+		// 2: additional_tools (developer: SubagentHandback, deferred_lookup)
+		// 3: function_call (call_1)
+		// 4: function_call_output (call_1)
+		// 5: additional_tools (developer: shortened longMCPTool, deferred after function_call_output)
+		// 6: message (user: "Finish up")
+		inputs := ojson.GetBytesNoCopy(translated, "input").Array()
+		Expect(
+			inputs,
+		).To(HaveLen(7), "expected 7 input items, got %d: %s", len(inputs), ojson.GetBytesNoCopy(translated, "input").Raw)
 
-	addTools1 := inputs[2]
-	if got := addTools1.Get("type").String(); got != "additional_tools" {
-		t.Fatalf("inputs[2].type = %q, want additional_tools: %s", got, addTools1.Raw)
-	}
-	if got := addTools1.Get("role").String(); got != "developer" {
-		t.Fatalf("inputs[2].role = %q, want developer: %s", got, addTools1.Raw)
-	}
-	addTools1List := addTools1.Get("tools").Array()
-	if len(addTools1List) != 2 {
-		t.Fatalf(
-			"expected 2 tools in first additional_tools, got %d: %s",
-			len(addTools1List),
-			addTools1.Raw,
-		)
-	}
-	if addTools1List[0].Get("type").String() != "function" ||
-		addTools1List[0].Get("name").String() != "SubagentHandback" {
-		t.Fatalf("unexpected first additional tool: %s", addTools1List[0].Raw)
-	}
-	if addTools1List[0].Get("strict").Type != ojson.False {
-		t.Fatalf("expected strict=false on SubagentHandback, got: %s", addTools1List[0].Raw)
-	}
-	if addTools1List[0].Get("input_schema").Exists() ||
-		addTools1List[0].Get("parameters.$schema").Exists() {
-		t.Fatalf(
-			"expected input_schema and parameters.$schema to be stripped: %s",
-			addTools1List[0].Raw,
-		)
-	}
-	if addTools1List[0].Get("parameters.properties.summary.type").String() != "string" {
-		t.Fatalf(
-			"expected normalized parameters on SubagentHandback, got: %s",
-			addTools1List[0].Raw,
-		)
-	}
-	if addTools1List[1].Get("type").String() != "function" ||
-		addTools1List[1].Get("name").String() != "deferred_lookup" {
-		t.Fatalf(
-			"unexpected second additional tool (resolved tool_reference): %s",
-			addTools1List[1].Raw,
-		)
-	}
-	if addTools1List[1].Get("defer_loading").Exists() {
-		t.Fatalf(
-			"expected defer_loading to be stripped on resolved tool_reference: %s",
-			addTools1List[1].Raw,
-		)
-	}
+		addTools1 := inputs[2]
+		Expect(
+			addTools1.Get("type").String(),
+		).To(Equal("additional_tools"), "inputs[2].type = %q, want additional_tools: %s", addTools1.Get("type").String(), addTools1.Raw)
+		Expect(
+			addTools1.Get("role").String(),
+		).To(Equal("developer"), "inputs[2].role = %q, want developer: %s", addTools1.Get("role").String(), addTools1.Raw)
+		addTools1List := addTools1.Get("tools").Array()
+		Expect(
+			addTools1List,
+		).To(HaveLen(2), "expected 2 tools in first additional_tools, got %d: %s", len(addTools1List), addTools1.Raw)
+		Expect(
+			addTools1List[0].Get("type").String() != "function" ||
+				addTools1List[0].Get("name").String() != "SubagentHandback",
+		).To(BeFalse(), "unexpected first additional tool: %s", addTools1List[0].Raw)
+		Expect(
+			addTools1List[0].Get("strict").Type,
+		).To(Equal(ojson.False), "expected strict=false on SubagentHandback, got: %s", addTools1List[0].Raw)
+		Expect(
+			addTools1List[0].Get("input_schema").Exists() ||
+				addTools1List[0].Get("parameters.$schema").Exists(),
+		).To(BeFalse(), "expected input_schema and parameters.$schema to be stripped: %s", addTools1List[0].Raw)
+		Expect(
+			addTools1List[0].Get("parameters.properties.summary.type").String(),
+		).To(Equal("string"), "expected normalized parameters on SubagentHandback, got: %s", addTools1List[0].Raw)
+		Expect(
+			addTools1List[1].Get("type").String() != "function" ||
+				addTools1List[1].Get("name").String() != "deferred_lookup",
+		).To(BeFalse(), "unexpected second additional tool (resolved tool_reference): %s", addTools1List[1].Raw)
+		Expect(
+			addTools1List[1].Get("defer_loading").Exists(),
+		).To(BeFalse(), "expected defer_loading to be stripped on resolved tool_reference: %s", addTools1List[1].Raw)
 
-	if inputs[3].Get("type").String() != "function_call" ||
-		inputs[4].Get("type").String() != "function_call_output" {
-		t.Fatalf(
-			"expected function_call (3) followed by function_call_output (4), got %q and %q",
-			inputs[3].Get("type").String(),
-			inputs[4].Get("type").String(),
-		)
-	}
-	addTools2 := inputs[5]
-	if got := addTools2.Get("type").String(); got != "additional_tools" {
-		t.Fatalf("inputs[5].type = %q, want additional_tools: %s", got, addTools2.Raw)
-	}
-	shortLongName := addTools2.Get("tools.0.name").String()
-	if shortLongName == "" || shortLongName == longMCPTool || len(shortLongName) > 64 {
-		t.Fatalf(
-			"expected shortened MCP tool name <= 64 chars, got %q (len=%d)",
-			shortLongName,
-			len(shortLongName),
-		)
-	}
-}
+		Expect(
+			inputs[3].Get("type").String() != "function_call" ||
+				inputs[4].Get("type").String() != "function_call_output",
+		).To(BeFalse(), "expected function_call (3) followed by function_call_output (4), got %q and %q", inputs[3].Get("type").String(), inputs[4].Get("type").String())
+		addTools2 := inputs[5]
+		Expect(
+			addTools2.Get("type").String(),
+		).To(Equal("additional_tools"), "inputs[5].type = %q, want additional_tools: %s", addTools2.Get("type").String(), addTools2.Raw)
+		shortLongName := addTools2.Get("tools.0.name").String()
+		Expect(
+			shortLongName == "" || shortLongName == longMCPTool || len(shortLongName) > 64,
+		).To(BeFalse(), "expected shortened MCP tool name <= 64 chars, got %q (len=%d)", shortLongName, len(shortLongName))
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ToolSearchDeferredLoadingPreservesPromptCachePrefix(
-	t *testing.T,
-) {
-	beforeDiscoveryJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Tool Search Deferred Loading Preserves Prompt Cache Prefix", func() {
+		beforeDiscoveryJSON := `{
 		"model": "gpt-6-astra",
 		"system": "You are Claude Code.",
 		"tools": [
@@ -1913,7 +1727,7 @@ func TestConvertClaudeRequestToCodex_ToolSearchDeferredLoadingPreservesPromptCac
 		]
 	}`
 
-	afterDiscoveryJSON := `{
+		afterDiscoveryJSON := `{
 		"model": "gpt-6-astra",
 		"system": "You are Claude Code.",
 		"tools": [
@@ -1998,111 +1812,86 @@ func TestConvertClaudeRequestToCodex_ToolSearchDeferredLoadingPreservesPromptCac
 		]
 	}`
 
-	beforeOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(beforeDiscoveryJSON), false)
-	if err != nil {
-		t.Fatalf("beforeDiscovery ConvertClaudeRequestToCodex error: %v", err)
-	}
-	afterOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(afterDiscoveryJSON), false)
-	if err != nil {
-		t.Fatalf("afterDiscovery ConvertClaudeRequestToCodex error: %v", err)
-	}
+		beforeOut, err := ConvertClaudeRequestToCodex(
+			"gpt-6-astra",
+			[]byte(beforeDiscoveryJSON),
+			false,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		afterOut, err := ConvertClaudeRequestToCodex(
+			"gpt-6-astra",
+			[]byte(afterDiscoveryJSON),
+			false,
+		)
+		Expect(err).NotTo(HaveOccurred())
 
-	beforeToolsRaw := ojson.GetBytesNoCopy(beforeOut, "tools").Raw
-	afterToolsRaw := ojson.GetBytesNoCopy(afterOut, "tools").Raw
-	if beforeToolsRaw != afterToolsRaw {
-		t.Fatalf(
-			"top-level tools[] changed after ToolSearch discovery:\nbefore: %s\nafter:  %s",
+		beforeToolsRaw := ojson.GetBytesNoCopy(beforeOut, "tools").Raw
+		afterToolsRaw := ojson.GetBytesNoCopy(afterOut, "tools").Raw
+		Expect(
 			beforeToolsRaw,
-			afterToolsRaw,
-		)
-	}
+		).To(Equal(afterToolsRaw), "top-level tools[] changed after ToolSearch discovery:\nbefore: %s\nafter:  %s", beforeToolsRaw, afterToolsRaw)
 
-	topTools := ojson.GetBytesNoCopy(afterOut, "tools").Array()
-	if len(topTools) != 3 {
-		t.Fatalf(
-			"expected 3 non-deferred top-level tools (ToolSearch, Workflow, Write), got %d: %s",
-			len(topTools),
-			afterToolsRaw,
-		)
-	}
-	wantTopNames := []string{"ToolSearch", "Workflow", "Write"}
-	for i, wantName := range wantTopNames {
-		if got := topTools[i].Get("name").String(); got != wantName {
-			t.Fatalf("topTools[%d].name = %q, want %q", i, got, wantName)
+		topTools := ojson.GetBytesNoCopy(afterOut, "tools").Array()
+		Expect(
+			topTools,
+		).To(HaveLen(3), "expected 3 non-deferred top-level tools (ToolSearch, Workflow, Write), got %d: %s", len(topTools), afterToolsRaw)
+		wantTopNames := []string{"ToolSearch", "Workflow", "Write"}
+		for i, wantName := range wantTopNames {
+			Expect(
+				topTools[i].Get("name").String(),
+			).To(Equal(wantName), "topTools[%d].name = %q, want %q", i, topTools[i].Get("name").String(), wantName)
 		}
-	}
 
-	beforeInputs := ojson.GetBytesNoCopy(beforeOut, "input").Array()
-	afterInputs := ojson.GetBytesNoCopy(afterOut, "input").Array()
-	if len(beforeInputs) != 3 {
-		t.Fatalf(
-			"expected 3 input items before discovery, got %d: %s",
-			len(beforeInputs),
-			ojson.GetBytesNoCopy(beforeOut, "input").Raw,
-		)
-	}
-	if len(afterInputs) != 5 {
-		t.Fatalf(
-			"expected 5 input items after discovery (developer, user, function_call, function_call_output, additional_tools), got %d: %s",
-			len(afterInputs),
-			ojson.GetBytesNoCopy(afterOut, "input").Raw,
-		)
-	}
-	for i := 0; i < len(beforeInputs); i++ {
-		if beforeInputs[i].Raw != afterInputs[i].Raw {
-			t.Fatalf(
-				"input[%d] prefix changed after discovery:\nbefore: %s\nafter:  %s",
-				i,
+		beforeInputs := ojson.GetBytesNoCopy(beforeOut, "input").Array()
+		afterInputs := ojson.GetBytesNoCopy(afterOut, "input").Array()
+		Expect(
+			beforeInputs,
+		).To(HaveLen(3), "expected 3 input items before discovery, got %d: %s", len(beforeInputs), ojson.GetBytesNoCopy(beforeOut, "input").Raw)
+		Expect(
+			afterInputs,
+		).To(HaveLen(5), "expected 5 input items after discovery (developer, user, function_call, function_call_output, additional_tools), got %d: %s", len(afterInputs), ojson.GetBytesNoCopy(afterOut, "input").Raw)
+		for i := 0; i < len(beforeInputs); i++ {
+			Expect(
 				beforeInputs[i].Raw,
-				afterInputs[i].Raw,
-			)
+			).To(Equal(afterInputs[i].Raw), "input[%d] prefix changed after discovery:\nbefore: %s\nafter:  %s", i, beforeInputs[i].Raw, afterInputs[i].Raw)
 		}
-	}
 
-	if got := afterInputs[3].Get("type").String(); got != "function_call_output" {
-		t.Fatalf("afterInputs[3].type = %q, want function_call_output", got)
-	}
-	addTools := afterInputs[4]
-	if got := addTools.Get("type").String(); got != "additional_tools" {
-		t.Fatalf("afterInputs[4].type = %q, want additional_tools: %s", got, addTools.Raw)
-	}
-	if got := addTools.Get("role").String(); got != "developer" {
-		t.Fatalf("afterInputs[4].role = %q, want developer: %s", got, addTools.Raw)
-	}
-	discovered := addTools.Get("tools").Array()
-	if len(discovered) != 2 {
-		t.Fatalf(
-			"expected 2 deduplicated discovered tools in additional_tools, got %d: %s",
-			len(discovered),
-			addTools.Raw,
-		)
-	}
-	if got := discovered[0].Get("name").String(); got != "WebSearch" {
-		t.Fatalf("discovered[0].name = %q, want WebSearch (preserving reference order)", got)
-	}
-	if got := discovered[1].Get("name").String(); got != "WebFetch" {
-		t.Fatalf("discovered[1].name = %q, want WebFetch (preserving reference order)", got)
-	}
-	for i, tool := range discovered {
-		if tool.Get("defer_loading").Exists() {
-			t.Fatalf("discovered[%d] still has defer_loading: %s", i, tool.Raw)
+		Expect(afterInputs[3].Get("type").String()).To(Equal("function_call_output"))
+		addTools := afterInputs[4]
+		Expect(
+			addTools.Get("type").String(),
+		).To(Equal("additional_tools"), "afterInputs[4].type = %q, want additional_tools: %s", addTools.Get("type").String(), addTools.Raw)
+		Expect(
+			addTools.Get("role").String(),
+		).To(Equal("developer"), "afterInputs[4].role = %q, want developer: %s", addTools.Get("role").String(), addTools.Raw)
+		discovered := addTools.Get("tools").Array()
+		Expect(
+			discovered,
+		).To(HaveLen(2), "expected 2 deduplicated discovered tools in additional_tools, got %d: %s", len(discovered), addTools.Raw)
+		Expect(discovered[0].Get("name").String()).To(Equal("WebSearch"))
+		Expect(discovered[1].Get("name").String()).To(Equal("WebFetch"))
+		for i, tool := range discovered {
+			Expect(
+				tool.Get("defer_loading").Exists(),
+			).To(BeFalse(), "discovered[%d] still has defer_loading: %s", i, tool.Raw)
+			Expect(
+				tool.Get("input_schema").Exists() || tool.Get("parameters.$schema").Exists(),
+			).To(BeFalse(), "discovered[%d] still has unnormalized schema fields: %s", i, tool.Raw)
+			Expect(
+				tool.Get("strict").Type,
+			).To(Equal(ojson.False), "discovered[%d] expected strict=false: %s", i, tool.Raw)
 		}
-		if tool.Get("input_schema").Exists() || tool.Get("parameters.$schema").Exists() {
-			t.Fatalf("discovered[%d] still has unnormalized schema fields: %s", i, tool.Raw)
-		}
-		if tool.Get("strict").Type != ojson.False {
-			t.Fatalf("discovered[%d] expected strict=false: %s", i, tool.Raw)
-		}
-	}
-}
+	})
+})
 
-func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *testing.T) {
-	// Two >64-char MCP tools that collide under shortenNameIfNeeded ("mcp__shared-long-server_deliver_final_subagent_handback_report"):
-	// eagerLongTool is non-deferred; deferredLongTool is deferred and inserted earlier in tools[] after discovery.
-	eagerLongTool := "mcp__shared-long-server-11111111-2222-3333-4444-555555555555_deliver_final_subagent_handback_report"
-	deferredLongTool := "mcp__shared-long-server-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_deliver_final_subagent_handback_report"
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Repeated Tool Search And Long MCPTool Mapping", func() {
+		// Two >64-char MCP tools that collide under shortenNameIfNeeded ("mcp__shared-long-server_deliver_final_subagent_handback_report"):
+		// eagerLongTool is non-deferred; deferredLongTool is deferred and inserted earlier in tools[] after discovery.
+		eagerLongTool := "mcp__shared-long-server-11111111-2222-3333-4444-555555555555_deliver_final_subagent_handback_report"
+		deferredLongTool := "mcp__shared-long-server-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_deliver_final_subagent_handback_report"
 
-	beforeJSON := fmt.Sprintf(`{
+		beforeJSON := fmt.Sprintf(`{
 		"model": "gpt-6-astra",
 		"tools": [
 			{"name": "ToolSearch", "input_schema": {"type": "object"}},
@@ -2113,7 +1902,7 @@ func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *
 		]
 	}`, eagerLongTool)
 
-	afterJSON := fmt.Sprintf(`{
+		afterJSON := fmt.Sprintf(`{
 		"model": "gpt-6-astra",
 		"tools": [
 			{"name": "ToolSearch", "input_schema": {"type": "object"}},
@@ -2167,93 +1956,76 @@ func TestConvertClaudeRequestToCodex_RepeatedToolSearchAndLongMCPToolMapping(t *
 		]
 	}`, deferredLongTool, eagerLongTool, deferredLongTool, deferredLongTool, deferredLongTool)
 
-	beforeOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(beforeJSON), false)
-	if err != nil {
-		t.Fatalf("before ConvertClaudeRequestToCodex error: %v", err)
-	}
-	afterOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(afterJSON), false)
-	if err != nil {
-		t.Fatalf("after ConvertClaudeRequestToCodex error: %v", err)
-	}
+		beforeOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(beforeJSON), false)
+		Expect(err).NotTo(HaveOccurred())
+		afterOut, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(afterJSON), false)
+		Expect(err).NotTo(HaveOccurred())
 
-	// Top-level tools[] must stay byte-identical even when a colliding deferred tool is inserted earlier in tools[].
-	if gotBefore, gotAfter := ojson.GetBytesNoCopy(beforeOut, "tools").Raw, ojson.GetBytesNoCopy(afterOut, "tools").Raw; gotBefore != gotAfter {
-		t.Fatalf(
+		// Top-level tools[] must stay byte-identical even when a colliding deferred tool is inserted earlier in tools[].
+		gotBefore := ojson.GetBytesNoCopy(beforeOut, "tools").Raw
+		gotAfter := ojson.GetBytesNoCopy(afterOut, "tools").Raw
+		Expect(gotAfter).To(Equal(gotBefore),
 			"top-level tools[] changed when colliding deferred tool was inserted:\nbefore: %s\nafter:  %s",
 			gotBefore,
 			gotAfter,
 		)
-	}
 
-	inputs := ojson.GetBytesNoCopy(afterOut, "input").Array()
-	// Count additional_tools items: only the first ToolSearch result should emit additional_tools;
-	// the second ToolSearch result references the same already-loaded tool and must not emit a duplicate additional_tools item.
-	var addToolsItems []ojson.Result
-	for _, item := range inputs {
-		if item.Get("type").String() == "additional_tools" {
-			addToolsItems = append(addToolsItems, item)
+		inputs := ojson.GetBytesNoCopy(afterOut, "input").Array()
+		// Count additional_tools items: only the first ToolSearch result should emit additional_tools;
+		// the second ToolSearch result references the same already-loaded tool and must not emit a duplicate additional_tools item.
+		var addToolsItems []ojson.Result
+		for _, item := range inputs {
+			if item.Get("type").String() == "additional_tools" {
+				addToolsItems = append(addToolsItems, item)
+			}
 		}
-	}
-	if len(addToolsItems) != 1 {
-		t.Fatalf(
-			"expected exactly 1 additional_tools item across repeated references, got %d: %s",
-			len(addToolsItems),
-			ojson.GetBytesNoCopy(afterOut, "input").Raw,
-		)
-	}
+		Expect(
+			addToolsItems,
+		).To(HaveLen(1), "expected exactly 1 additional_tools item across repeated references, got %d: %s", len(addToolsItems), ojson.GetBytesNoCopy(afterOut, "input").Raw)
 
-	deferredShortName := addToolsItems[0].Get("tools.0.name").String()
-	eagerShortName := ojson.GetBytesNoCopy(afterOut, "tools.1.name").String()
-	if deferredShortName == "" || deferredShortName == deferredLongTool ||
-		len(deferredShortName) > 64 {
-		t.Fatalf("expected shortened deferred tool name <= 64 chars, got %q", deferredShortName)
-	}
-	if deferredShortName == eagerShortName {
-		t.Fatalf(
-			"expected colliding deferred and eager tools to have distinct short names, both got %q",
+		deferredShortName := addToolsItems[0].Get("tools.0.name").String()
+		eagerShortName := ojson.GetBytesNoCopy(afterOut, "tools.1.name").String()
+		Expect(
+			deferredShortName == "" || deferredShortName == deferredLongTool ||
+				len(deferredShortName) > 64,
+		).To(BeFalse(), "expected shortened deferred tool name <= 64 chars, got %q", deferredShortName)
+		Expect(
 			deferredShortName,
-		)
-	}
+		).NotTo(Equal(eagerShortName), "expected colliding deferred and eager tools to have distinct short names, both got %q", deferredShortName)
 
-	if !strings.HasSuffix(deferredShortName, "_1") {
-		t.Fatalf(
-			"expected deferred colliding tool to receive _1 suffix so eager tool keeps base name, got eager=%q deferred=%q",
-			eagerShortName,
-			deferredShortName,
-		)
-	}
+		Expect(
+			strings.HasSuffix(deferredShortName, "_1"),
+		).To(BeTrue(), "expected deferred colliding tool to receive _1 suffix so eager tool keeps base name, got eager=%q deferred=%q", eagerShortName, deferredShortName)
 
-	// Verify the assistant tool_use for deferredLongTool and the response reverse map use the same shortened name.
-	if gotCallName := ojson.GetBytesNoCopy(afterOut, `input.#(call_id=="call_mcp_1").name`).String(); gotCallName != deferredShortName {
-		t.Fatalf("function_call name = %q, want %q", gotCallName, deferredShortName)
-	}
-	revMap := buildReverseMapFromClaudeOriginalShortToOriginal([]byte(afterJSON))
-	if gotOrig := revMap[deferredShortName]; gotOrig != deferredLongTool {
-		t.Fatalf("reverse map[%q] = %q, want %q", deferredShortName, gotOrig, deferredLongTool)
-	}
-	if gotOrig := revMap[eagerShortName]; gotOrig != eagerLongTool {
-		t.Fatalf("reverse map[%q] = %q, want %q", eagerShortName, gotOrig, eagerLongTool)
-	}
-	// Verify function_call_output.output also rewrote tool_reference.tool_name to the shortened name.
-	var ts1Output string
-	for _, item := range inputs {
-		if item.Get("type").String() == "function_call_output" &&
-			item.Get("call_id").String() == "call_ts_1" {
-			ts1Output = item.Get("output").String()
-			break
+		// Verify the assistant tool_use for deferredLongTool and the response reverse map use the same shortened name.
+		Expect(
+			ojson.GetBytesNoCopy(afterOut, `input.#(call_id=="call_mcp_1").name`).String(),
+		).To(Equal(deferredShortName))
+		revMap := buildReverseMapFromClaudeOriginalShortToOriginal([]byte(afterJSON))
+		Expect(
+			revMap[deferredShortName],
+		).To(Equal(deferredLongTool), "reverse map[%q] = %q, want %q", deferredShortName, revMap[deferredShortName], deferredLongTool)
+		Expect(
+			revMap[eagerShortName],
+		).To(Equal(eagerLongTool), "reverse map[%q] = %q, want %q", eagerShortName, revMap[eagerShortName], eagerLongTool)
+		// Verify function_call_output.output also rewrote tool_reference.tool_name to the shortened name.
+		var ts1Output string
+		for _, item := range inputs {
+			if item.Get("type").String() == "function_call_output" &&
+				item.Get("call_id").String() == "call_ts_1" {
+				ts1Output = item.Get("output").String()
+				break
+			}
 		}
-	}
-	if !strings.Contains(ts1Output, deferredShortName) {
-		t.Fatalf(
-			"expected function_call_output.output to use shortened tool_name %q, got %s",
-			deferredShortName,
+		Expect(
 			ts1Output,
-		)
-	}
-}
+		).To(ContainSubstring(deferredShortName), "expected function_call_output.output to use shortened tool_name %q, got %s", deferredShortName, ts1Output)
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ToolResultMixedContentAndUnknownToolReference(t *testing.T) {
-	inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Tool Result Mixed Content And Unknown Tool Reference", func() {
+		inputJSON := `{
 		"model": "gpt-6-astra",
 		"tools": [
 			{"name": "ToolSearch", "input_schema": {"type": "object"}},
@@ -2284,38 +2056,32 @@ func TestConvertClaudeRequestToCodex_ToolResultMixedContentAndUnknownToolReferen
 		]
 	}`
 
-	out, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(inputJSON), false)
-	if err != nil {
-		t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-	}
+		out, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(inputJSON), false)
+		Expect(err).NotTo(HaveOccurred())
 
-	outputParts := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`).Array()
-	if len(outputParts) != 3 {
-		t.Fatalf(
-			"expected 3 output parts in mixed tool_result, got %d: %s",
-			len(outputParts),
-			ojson.GetBytesNoCopy(out, `input.#(call_id=="call_1").output`).Raw,
-		)
-	}
-	if outputParts[0].Get("text").String() != "Matched tools:" {
-		t.Fatalf("unexpected outputParts[0]: %s", outputParts[0].Raw)
-	}
-	if !strings.Contains(outputParts[1].Get("text").String(), "WebSearch") {
-		t.Fatalf("expected WebSearch tool_reference in outputParts[1], got: %s", outputParts[1].Raw)
-	}
+		outputParts := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`).
+			Array()
+		Expect(
+			outputParts,
+		).To(HaveLen(3), "expected 3 output parts in mixed tool_result, got %d: %s", len(outputParts), ojson.GetBytesNoCopy(out, `input.#(call_id=="call_1").output`).Raw)
+		Expect(
+			outputParts[0].Get("text").String(),
+		).To(Equal("Matched tools:"), "unexpected outputParts[0]: %s", outputParts[0].Raw)
+		Expect(
+			outputParts[1].Get("text").String(),
+		).To(ContainSubstring("WebSearch"), "expected WebSearch tool_reference in outputParts[1], got: %s", outputParts[1].Raw)
 
-	addTools := ojson.GetBytesNoCopy(out, `input.#(type=="additional_tools").tools`).Array()
-	if len(addTools) != 1 || addTools[0].Get("name").String() != "WebSearch" {
-		t.Fatalf(
-			"expected only known WebSearch in additional_tools, got: %s",
-			ojson.GetBytesNoCopy(out, `input.#(type=="additional_tools")`).Raw,
-		)
-	}
-}
+		addTools := ojson.GetBytesNoCopy(out, `input.#(type=="additional_tools").tools`).Array()
+		Expect(
+			len(addTools) != 1 || addTools[0].Get("name").String() != "WebSearch",
+		).To(BeFalse(), "expected only known WebSearch in additional_tools, got: %s", ojson.GetBytesNoCopy(out, `input.#(type=="additional_tools")`).Raw)
+	})
+})
 
-func TestConvertClaudeRequestToCodex_StandaloneToolReferenceAndSearchResultOrdering(t *testing.T) {
-	longDeferredTool := "mcp__shared-long-server-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_deliver_final_subagent_handback_report"
-	inputJSON := fmt.Sprintf(`{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	It("Standalone Tool Reference And Search Result Ordering", func() {
+		longDeferredTool := "mcp__shared-long-server-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee_deliver_final_subagent_handback_report"
+		inputJSON := fmt.Sprintf(`{
 		"model": "gpt-6-astra",
 		"tools": [
 			{"name": "ToolSearch", "input_schema": {"type": "object"}},
@@ -2368,73 +2134,62 @@ func TestConvertClaudeRequestToCodex_StandaloneToolReferenceAndSearchResultOrder
 		]
 	}`, longDeferredTool, longDeferredTool)
 
-	out, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(inputJSON), false)
-	if err != nil {
-		t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-	}
+		out, err := ConvertClaudeRequestToCodex("gpt-6-astra", []byte(inputJSON), false)
+		Expect(err).NotTo(HaveOccurred())
 
-	inputs := ojson.GetBytesNoCopy(out, "input").Array()
-	// Expected input sequence:
-	// 0: message ("before standalone ref")
-	// 1: additional_tools (WebSearch)
-	// 2: message ("between ref and search result")
-	// 3: additional_tools (WebFetch)
-	// 4: message ("after search result")
-	// 5: function_call (call_img_ref)
-	// 6: function_call_output (call_img_ref with input_image + shortened tool_reference input_text)
-	// 7: additional_tools (shortened longDeferredTool)
-	if len(inputs) != 8 {
-		t.Fatalf(
-			"expected 8 input items, got %d: %s",
-			len(inputs),
-			ojson.GetBytesNoCopy(out, "input").Raw,
-		)
-	}
-	if inputs[0].Get("type").String() != "message" ||
-		inputs[0].Get("content.0.text").String() != "before standalone ref" {
-		t.Fatalf("inputs[0] = %s, want message 'before standalone ref'", inputs[0].Raw)
-	}
-	if inputs[1].Get("type").String() != "additional_tools" ||
-		inputs[1].Get("tools.0.name").String() != "WebSearch" {
-		t.Fatalf("inputs[1] = %s, want additional_tools(WebSearch)", inputs[1].Raw)
-	}
-	if inputs[2].Get("type").String() != "message" ||
-		inputs[2].Get("content.0.text").String() != "between ref and search result" {
-		t.Fatalf("inputs[2] = %s, want message 'between ref and search result'", inputs[2].Raw)
-	}
-	if inputs[3].Get("type").String() != "additional_tools" ||
-		inputs[3].Get("tools.0.name").String() != "WebFetch" {
-		t.Fatalf("inputs[3] = %s, want additional_tools(WebFetch)", inputs[3].Raw)
-	}
-	if inputs[4].Get("type").String() != "message" ||
-		inputs[4].Get("content.0.text").String() != "after search result" {
-		t.Fatalf("inputs[4] = %s, want message 'after search result'", inputs[4].Raw)
-	}
-	if inputs[6].Get("type").String() != "function_call_output" {
-		t.Fatalf("inputs[6] = %s, want function_call_output", inputs[6].Raw)
-	}
-	outArr := inputs[6].Get("output").Array()
-	if len(outArr) != 2 || outArr[0].Get("type").String() != "input_image" ||
-		outArr[1].Get("type").String() != "input_text" {
-		t.Fatalf(
-			"expected [input_image, input_text] in mixed tool_result output, got: %s",
-			inputs[6].Get("output").Raw,
-		)
-	}
-	shortLong := inputs[7].Get("tools.0.name").String()
-	if shortLong == "" || shortLong == longDeferredTool ||
-		!strings.Contains(outArr[1].Get("text").String(), shortLong) {
-		t.Fatalf(
-			"expected shortened tool name %q in mixed tool_result input_text, got: %s",
-			shortLong,
-			outArr[1].Raw,
-		)
-	}
-}
+		inputs := ojson.GetBytesNoCopy(out, "input").Array()
+		// Expected input sequence:
+		// 0: message ("before standalone ref")
+		// 1: additional_tools (WebSearch)
+		// 2: message ("between ref and search result")
+		// 3: additional_tools (WebFetch)
+		// 4: message ("after search result")
+		// 5: function_call (call_img_ref)
+		// 6: function_call_output (call_img_ref with input_image + shortened tool_reference input_text)
+		// 7: additional_tools (shortened longDeferredTool)
+		Expect(
+			inputs,
+		).To(HaveLen(8), "expected 8 input items, got %d: %s", len(inputs), ojson.GetBytesNoCopy(out, "input").Raw)
+		Expect(
+			inputs[0].Get("type").String() != "message" ||
+				inputs[0].Get("content.0.text").String() != "before standalone ref",
+		).To(BeFalse(), "inputs[0] = %s, want message 'before standalone ref'", inputs[0].Raw)
+		Expect(
+			inputs[1].Get("type").String() != "additional_tools" ||
+				inputs[1].Get("tools.0.name").String() != "WebSearch",
+		).To(BeFalse(), "inputs[1] = %s, want additional_tools(WebSearch)", inputs[1].Raw)
+		Expect(
+			inputs[2].Get("type").String() != "message" ||
+				inputs[2].Get("content.0.text").String() != "between ref and search result",
+		).To(BeFalse(), "inputs[2] = %s, want message 'between ref and search result'", inputs[2].Raw)
+		Expect(
+			inputs[3].Get("type").String() != "additional_tools" ||
+				inputs[3].Get("tools.0.name").String() != "WebFetch",
+		).To(BeFalse(), "inputs[3] = %s, want additional_tools(WebFetch)", inputs[3].Raw)
+		Expect(
+			inputs[4].Get("type").String() != "message" ||
+				inputs[4].Get("content.0.text").String() != "after search result",
+		).To(BeFalse(), "inputs[4] = %s, want message 'after search result'", inputs[4].Raw)
+		Expect(
+			inputs[6].Get("type").String(),
+		).To(Equal("function_call_output"), "inputs[6] = %s, want function_call_output", inputs[6].Raw)
+		outArr := inputs[6].Get("output").Array()
+		Expect(
+			len(outArr) != 2 || outArr[0].Get("type").String() != "input_image" ||
+				outArr[1].Get("type").String() != "input_text",
+		).To(BeFalse(), "expected [input_image, input_text] in mixed tool_result output, got: %s", inputs[6].Get("output").Raw)
+		shortLong := inputs[7].Get("tools.0.name").String()
+		Expect(
+			shortLong == "" || shortLong == longDeferredTool ||
+				!strings.Contains(outArr[1].Get("text").String(), shortLong),
+		).To(BeFalse(), "expected shortened tool name %q in mixed tool_result input_text, got: %s", shortLong, outArr[1].Raw)
+	})
+})
 
-func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testing.T) {
-	t.Run("array text and pdf document", func(t *testing.T) {
-		inputJSON := `{
+var _ = Describe("ConvertClaudeRequestToCodex", func() {
+	Context("Tool Result Media Document And URLImage", func() {
+		It("array text and pdf document", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_pdf", "name": "read_file", "input": {}}]},
@@ -2444,31 +2199,24 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				]}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() {
-			t.Fatalf("expected array output, got %s", output.Raw)
-		}
-		arr := output.Array()
-		if len(arr) != 2 {
-			t.Fatalf("expected 2 output items, got %d: %s", len(arr), output.Raw)
-		}
-		if arr[0].Get("type").String() != "input_text" ||
-			arr[0].Get("text").String() != "Loaded sample.pdf" {
-			t.Fatalf("arr[0] = %s, want input_text", arr[0].Raw)
-		}
-		if arr[1].Get("type").String() != "input_file" ||
-			arr[1].Get("filename").String() != "document.pdf" ||
-			arr[1].Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {
-			t.Fatalf("arr[1] = %s, want input_file with PDF data URL", arr[1].Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(output.IsArray()).To(BeTrue(), "expected array output, got %s", output.Raw)
+			arr := output.Array()
+			Expect(arr).To(HaveLen(2), "expected 2 output items, got %d: %s", len(arr), output.Raw)
+			Expect(
+				arr[0].Get("type").String() != "input_text" ||
+					arr[0].Get("text").String() != "Loaded sample.pdf",
+			).To(BeFalse(), "arr[0] = %s, want input_text", arr[0].Raw)
+			Expect(
+				arr[1].Get("type").String() != "input_file" || arr[1].Get("filename").String() != "document.pdf" ||
+					arr[1].Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK",
+			).To(BeFalse(), "arr[1] = %s, want input_file with PDF data URL", arr[1].Raw)
+		})
 
-	t.Run("array pdf document only", func(t *testing.T) {
-		inputJSON := `{
+		It("array pdf document only", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_pdf", "name": "read_file", "input": {}}]},
@@ -2477,24 +2225,21 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				]}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 {
-			t.Fatalf("expected 1-element array output, got %s", output.Raw)
-		}
-		part := output.Array()[0]
-		if part.Get("type").String() != "input_file" ||
-			part.Get("filename").String() != "document.pdf" ||
-			part.Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {
-			t.Fatalf("part = %s, want input_file", part.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1,
+			).To(BeFalse(), "expected 1-element array output, got %s", output.Raw)
+			part := output.Array()[0]
+			Expect(
+				part.Get("type").String() != "input_file" || part.Get("filename").String() != "document.pdf" ||
+					part.Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK",
+			).To(BeFalse(), "part = %s, want input_file", part.Raw)
+		})
 
-	t.Run("singleton object pdf document", func(t *testing.T) {
-		inputJSON := `{
+		It("singleton object pdf document", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_pdf", "name": "read_file", "input": {}}]},
@@ -2504,24 +2249,21 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				}}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 {
-			t.Fatalf("expected 1-element array output, got %s", output.Raw)
-		}
-		part := output.Array()[0]
-		if part.Get("type").String() != "input_file" ||
-			part.Get("filename").String() != "document.pdf" ||
-			part.Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {
-			t.Fatalf("part = %s, want input_file", part.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1,
+			).To(BeFalse(), "expected 1-element array output, got %s", output.Raw)
+			part := output.Array()[0]
+			Expect(
+				part.Get("type").String() != "input_file" || part.Get("filename").String() != "document.pdf" ||
+					part.Get("file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK",
+			).To(BeFalse(), "part = %s, want input_file", part.Raw)
+		})
 
-	t.Run("array text and url image", func(t *testing.T) {
-		inputJSON := `{
+		It("array text and url image", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_img", "name": "fetch_img", "input": {}}]},
@@ -2531,23 +2273,21 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				]}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 2 {
-			t.Fatalf("expected 2-element array output, got %s", output.Raw)
-		}
-		img := output.Array()[1]
-		if img.Get("type").String() != "input_image" ||
-			img.Get("image_url").String() != "https://example.com/chart.png" {
-			t.Fatalf("img = %s, want input_image with URL", img.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 2,
+			).To(BeFalse(), "expected 2-element array output, got %s", output.Raw)
+			img := output.Array()[1]
+			Expect(
+				img.Get("type").String() != "input_image" ||
+					img.Get("image_url").String() != "https://example.com/chart.png",
+			).To(BeFalse(), "img = %s, want input_image with URL", img.Raw)
+		})
 
-	t.Run("singleton object url image", func(t *testing.T) {
-		inputJSON := `{
+		It("singleton object url image", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_img", "name": "fetch_img", "input": {}}]},
@@ -2557,23 +2297,21 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				}}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 {
-			t.Fatalf("expected 1-element array output, got %s", output.Raw)
-		}
-		img := output.Array()[0]
-		if img.Get("type").String() != "input_image" ||
-			img.Get("image_url").String() != "https://example.com/chart.png" {
-			t.Fatalf("img = %s, want input_image with URL", img.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1,
+			).To(BeFalse(), "expected 1-element array output, got %s", output.Raw)
+			img := output.Array()[0]
+			Expect(
+				img.Get("type").String() != "input_image" ||
+					img.Get("image_url").String() != "https://example.com/chart.png",
+			).To(BeFalse(), "img = %s, want input_image with URL", img.Raw)
+		})
 
-	t.Run("singleton object base64 image", func(t *testing.T) {
-		inputJSON := `{
+		It("singleton object base64 image", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_img", "name": "fetch_img", "input": {}}]},
@@ -2583,25 +2321,23 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				}}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 {
-			t.Fatalf("expected 1-element array output, got %s", output.Raw)
-		}
-		img := output.Array()[0]
-		if img.Get("type").String() != "input_image" ||
-			img.Get("image_url").String() != "data:image/png;base64,aGVsbG8=" {
-			t.Fatalf("img = %s, want input_image with data URL", img.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1,
+			).To(BeFalse(), "expected 1-element array output, got %s", output.Raw)
+			img := output.Array()[0]
+			Expect(
+				img.Get("type").String() != "input_image" ||
+					img.Get("image_url").String() != "data:image/png;base64,aGVsbG8=",
+			).To(BeFalse(), "img = %s, want input_image with data URL", img.Raw)
+		})
 
-	t.Run(
-		"array text and non-pdf document emits explicit placeholder instead of silent drop",
-		func(t *testing.T) {
-			inputJSON := `{
+		It(
+			"array text and non-pdf document emits explicit placeholder instead of silent drop",
+			func() {
+				inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_doc", "name": "read_file", "input": {}}]},
@@ -2611,28 +2347,22 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				]}]}
 			]
 		}`
-			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-			if err != nil {
-				t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-			}
-			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-			if !output.IsArray() || len(output.Array()) != 2 {
-				t.Fatalf("expected 2-element array output, got %s", output.Raw)
-			}
-			arr := output.Array()
-			if arr[1].Get("type").String() != "input_text" ||
-				arr[1].Get("text").String() != codexUnsupportedDocumentPlaceholder {
-				t.Fatalf(
-					"arr[1] = %s, want input_text placeholder %q",
-					arr[1].Raw,
-					codexUnsupportedDocumentPlaceholder,
-				)
-			}
-		},
-	)
+				out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+				Expect(err).NotTo(HaveOccurred())
+				output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+				Expect(
+					!output.IsArray() || len(output.Array()) != 2,
+				).To(BeFalse(), "expected 2-element array output, got %s", output.Raw)
+				arr := output.Array()
+				Expect(
+					arr[1].Get("type").String() != "input_text" ||
+						arr[1].Get("text").String() != codexUnsupportedDocumentPlaceholder,
+				).To(BeFalse(), "arr[1] = %s, want input_text placeholder %q", arr[1].Raw, codexUnsupportedDocumentPlaceholder)
+			},
+		)
 
-	t.Run("singleton non-pdf document does not dump raw base64 JSON", func(t *testing.T) {
-		inputJSON := `{
+		It("singleton non-pdf document does not dump raw base64 JSON", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_doc", "name": "read_file", "input": {}}]},
@@ -2642,22 +2372,20 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				}}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if strings.Contains(output.Raw, "aGVsbG8=") {
-			t.Fatalf("raw base64 leaked into output: %s", output.Raw)
-		}
-		if !output.IsArray() || len(output.Array()) != 1 ||
-			output.Array()[0].Get("text").String() != codexUnsupportedDocumentPlaceholder {
-			t.Fatalf("output = %s, want 1-element placeholder input_text", output.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				output.Raw,
+			).NotTo(ContainSubstring("aGVsbG8="), "raw base64 leaked into output: %s", output.Raw)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1 ||
+					output.Array()[0].Get("text").String() != codexUnsupportedDocumentPlaceholder,
+			).To(BeFalse(), "output = %s, want 1-element placeholder input_text", output.Raw)
+		})
 
-	t.Run("array text-source document preserves text", func(t *testing.T) {
-		inputJSON := `{
+		It("array text-source document preserves text", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_doc", "name": "read_file", "input": {}}]},
@@ -2666,22 +2394,20 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				]}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 {
-			t.Fatalf("expected 1-element array output, got %s", output.Raw)
-		}
-		got := output.Array()[0].Get("text").String()
-		if !strings.Contains(got, "ORANGE-42") || !strings.Contains(got, "notes.txt") {
-			t.Fatalf("text-source document lost content: %s", output.Raw)
-		}
-	})
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1,
+			).To(BeFalse(), "expected 1-element array output, got %s", output.Raw)
+			got := output.Array()[0].Get("text").String()
+			Expect(
+				!strings.Contains(got, "ORANGE-42") || !strings.Contains(got, "notes.txt"),
+			).To(BeFalse(), "text-source document lost content: %s", output.Raw)
+		})
 
-	t.Run("singleton text-source document preserves text", func(t *testing.T) {
-		inputJSON := `{
+		It("singleton text-source document preserves text", func() {
+			inputJSON := `{
 			"model": "gpt-5",
 			"messages": [
 				{"role": "assistant", "content": [{"type": "tool_use", "id": "call_doc", "name": "read_file", "input": {}}]},
@@ -2691,14 +2417,13 @@ func TestConvertClaudeRequestToCodex_ToolResultMediaDocumentAndURLImage(t *testi
 				}}]}
 			]
 		}`
-		out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
-		if err != nil {
-			t.Fatalf("ConvertClaudeRequestToCodex error: %v", err)
-		}
-		output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
-		if !output.IsArray() || len(output.Array()) != 1 ||
-			output.Array()[0].Get("text").String() != "ORANGE-42" {
-			t.Fatalf("singleton text-source document lost content: %s", output.Raw)
-		}
+			out, err := ConvertClaudeRequestToCodex("gpt-5", []byte(inputJSON), false)
+			Expect(err).NotTo(HaveOccurred())
+			output := ojson.GetBytesNoCopy(out, `input.#(type=="function_call_output").output`)
+			Expect(
+				!output.IsArray() || len(output.Array()) != 1 ||
+					output.Array()[0].Get("text").String() != "ORANGE-42",
+			).To(BeFalse(), "singleton text-source document lost content: %s", output.Raw)
+		})
 	})
-}
+})

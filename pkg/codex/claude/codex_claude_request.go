@@ -155,7 +155,13 @@ func convertClaudeRequestToCodex(
 		maxOutputTokens = rootResult.Get("max_output_tokens")
 	}
 	if maxOutputTokens.Type == ojson.Number {
-		_ = templateDoc.Set("max_output_tokens", maxOutputTokens.Int())
+		// Codex rejects max_output_tokens < 16; Claude Code's /model probe sends max_tokens: 1.
+		// Local change vs upstream CLIProxyAPI.
+		v := maxOutputTokens.Int()
+		if v > 0 && v < codexMinOutputTokens {
+			v = codexMinOutputTokens
+		}
+		_ = templateDoc.Set("max_output_tokens", v)
 	}
 	inputItems := translatorcommon.NewRawArrayItems(rootResult.Get("messages.#").Int())
 	toolsResult := rootResult.Get("tools")
@@ -1662,3 +1668,6 @@ func codexToolResultDocumentParts(part ojson.Result) [][]byte {
 	}
 	return [][]byte{codexUnsupportedDocumentPart()}
 }
+
+// codexMinOutputTokens is the smallest max_output_tokens the Codex backend accepts.
+const codexMinOutputTokens = 16

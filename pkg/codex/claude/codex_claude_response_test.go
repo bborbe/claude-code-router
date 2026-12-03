@@ -10,271 +10,309 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 
 	"github.com/bborbe/claude-code-router/pkg/codex/internal/util"
 )
 
-func TestConvertCodexResponseToClaude_StreamThinkingIncludesSignature(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking includes signature", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_123\",\"model\":\"gpt-5\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_123\"}}",
-		),
-	}
+		chunks := [][]byte{
+			[]byte(
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_123\",\"model\":\"gpt-5\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_123\"}}",
+			),
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-	startFound := false
-	signatureDeltaFound := false
-	stopFound := false
+		startFound := false
+		signatureDeltaFound := false
+		stopFound := false
 
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_start":
-				if data.Get("content_block.type").String() == "thinking" {
-					startFound = true
-					if data.Get("content_block.signature").Exists() {
-						t.Fatalf(
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_start":
+					if data.Get("content_block.type").String() == "thinking" {
+						startFound = true
+						Expect(data.Get("content_block.signature").Exists()).To(
+							BeFalse(),
 							"thinking start block should NOT have signature field when signature is unknown: %s",
 							line,
 						)
 					}
-				}
-			case "content_block_delta":
-				if data.Get("delta.type").String() == "signature_delta" {
-					signatureDeltaFound = true
-					if got := data.Get("delta.signature").String(); got != "enc_sig_123" {
-						t.Fatalf("unexpected signature delta: %q", got)
+				case "content_block_delta":
+					if data.Get("delta.type").String() == "signature_delta" {
+						signatureDeltaFound = true
+						got := data.Get("delta.signature").String()
+						Expect(got).To(Equal("enc_sig_123"), "unexpected signature delta: %q", got)
 					}
+				case "content_block_stop":
+					stopFound = true
 				}
-			case "content_block_stop":
-				stopFound = true
 			}
 		}
-	}
 
-	if !startFound {
-		t.Fatal("expected thinking content_block_start event")
-	}
-	if !signatureDeltaFound {
-		t.Fatal("expected signature_delta event for thinking block")
-	}
-	if !stopFound {
-		t.Fatal("expected content_block_stop event for thinking block")
-	}
-}
+		Expect(startFound).To(BeTrue(), "expected thinking content_block_start event")
+		Expect(
+			signatureDeltaFound,
+		).To(BeTrue(), "expected signature_delta event for thinking block")
+		Expect(stopFound).To(BeTrue(), "expected content_block_stop event for thinking block")
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamCyberPolicyError(t *testing.T) {
-	ctx := context.Background()
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream cyber policy error", func() {
+		ctx := context.Background()
+		var param any
 
-	outputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		[]byte(`{"messages":[]}`),
-		nil,
-		[]byte(
-			`data: {"type":"error","error":{"type":"invalid_request","code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk.","param":null},"sequence_number":3}`,
-		),
-		&param,
-	)
-	if len(outputs) != 1 {
-		t.Fatalf("expected one error chunk, got %d: %q", len(outputs), outputs)
-	}
-	out := string(outputs[0])
-	if !strings.Contains(out, "event: error\n") {
-		t.Fatalf("expected Claude SSE error event, got: %q", out)
-	}
-
-	payload, ok := firstClaudeStreamPayloadForEvent(out, "error")
-	if !ok {
-		t.Fatalf("missing error event payload: %q", out)
-	}
-	if got := payload.Get("type").String(); got != "error" {
-		t.Fatalf("type = %q, want error. Payload: %s", got, payload.Raw)
-	}
-	if got := payload.Get("error.type").String(); got != "invalid_request_error" {
-		t.Fatalf("error.type = %q, want invalid_request_error. Payload: %s", got, payload.Raw)
-	}
-	if got := payload.Get("error.message").String(); got != "This content was flagged for possible cybersecurity risk." {
-		t.Fatalf("error.message = %q. Payload: %s", got, payload.Raw)
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamBioPolicyError(t *testing.T) {
-	ctx := context.Background()
-	var param any
-
-	outputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		[]byte(`{"messages":[]}`),
-		nil,
-		[]byte(
-			`data: {"type":"error","error":{"code":"bio_policy","message":"This content was flagged for possible biological risk.","param":null,"type":"invalid_request"},"sequence_number":7}`,
-		),
-		&param,
-	)
-	if len(outputs) != 1 {
-		t.Fatalf("expected one error chunk, got %d: %q", len(outputs), outputs)
-	}
-	out := string(outputs[0])
-	if !strings.Contains(out, "event: error\n") {
-		t.Fatalf("expected Claude SSE error event, got: %q", out)
-	}
-
-	payload, ok := firstClaudeStreamPayloadForEvent(out, "error")
-	if !ok {
-		t.Fatalf("missing error event payload: %q", out)
-	}
-	if got := payload.Get("type").String(); got != "error" {
-		t.Fatalf("type = %q, want error. Payload: %s", got, payload.Raw)
-	}
-	if got := payload.Get("error.type").String(); got != "invalid_request_error" {
-		t.Fatalf("error.type = %q, want invalid_request_error. Payload: %s", got, payload.Raw)
-	}
-	if got := payload.Get("error.message").String(); got != "This content was flagged for possible biological risk." {
-		t.Fatalf("error.message = %q. Payload: %s", got, payload.Raw)
-	}
-
-	for _, code := range []string{"content_policy_violation", "image_content_policy_violation"} {
-		var subParam any
-		subOut := ConvertCodexResponseToClaude(
+		outputs := ConvertCodexResponseToClaude(
 			ctx,
 			"",
 			[]byte(`{"messages":[]}`),
 			nil,
-			[]byte(`data: {"type":"error","error":{"code":"`+code+`","message":""}}`),
-			&subParam,
+			[]byte(
+				`data: {"type":"error","error":{"type":"invalid_request","code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk.","param":null},"sequence_number":3}`,
+			),
+			&param,
 		)
-		if len(subOut) != 1 {
-			t.Fatalf("code %s: expected 1 chunk, got %d", code, len(subOut))
-		}
-		subPayload, subOK := firstClaudeStreamPayloadForEvent(string(subOut[0]), "error")
-		if !subOK || subPayload.Get("error.type").String() != "invalid_request_error" ||
-			subPayload.Get("error.message").String() != code {
-			t.Fatalf("code %s: unexpected payload %s", code, subPayload.Raw)
-		}
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamErrorTypeFallbackMessage(t *testing.T) {
-	ctx := context.Background()
-	var param any
-
-	outputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		[]byte(`{"messages":[]}`),
-		nil,
-		[]byte(`data: {"type":"error","error":{},"error_type":"overloaded_error"}`),
-		&param,
-	)
-	if len(outputs) != 1 {
-		t.Fatalf("expected one error chunk, got %d: %q", len(outputs), outputs)
-	}
-
-	payload, ok := firstClaudeStreamPayloadForEvent(string(outputs[0]), "error")
-	if !ok {
-		t.Fatalf("missing error event payload: %q", outputs[0])
-	}
-	if got := payload.Get("error.type").String(); got != "overloaded_error" {
-		t.Fatalf("error.type = %q, want overloaded_error. Payload: %s", got, payload.Raw)
-	}
-	if got := payload.Get("error.message").String(); got != "overloaded_error" {
-		t.Fatalf("error.message = %q, want overloaded_error. Payload: %s", got, payload.Raw)
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamThinkingWithoutReasoningItemStillIncludesSignatureField(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
-
-	chunks := [][]byte{
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
-		),
-	}
-
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		Expect(len(outputs)).To(
+			BeEquivalentTo(1),
+			"expected one error chunk, got %d: %q",
+			len(outputs),
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		)
+		out := string(outputs[0])
+		Expect(strings.Contains(out, "event: error\n")).To(
+			BeTrue(),
+			"expected Claude SSE error event, got: %q",
+			out,
+		)
 
-	thinkingStartFound := false
-	thinkingStopFound := false
-	signatureDeltaFound := false
+		payload, ok := firstClaudeStreamPayloadForEvent(out, "error")
+		Expect(ok).To(BeTrue(), "missing error event payload: %q", out)
+		got := payload.Get("type").String()
+		Expect(got).To(Equal("error"), "type = %q, want error. Payload: %s", got, payload.Raw)
+		got = payload.Get("error.type").String()
+		Expect(got).To(
+			Equal("invalid_request_error"),
+			"error.type = %q, want invalid_request_error. Payload: %s",
+			got,
+			payload.Raw,
+		)
+		got = payload.Get("error.message").String()
+		Expect(got).To(
+			Equal("This content was flagged for possible cybersecurity risk."),
+			"error.message = %q. Payload: %s",
+			got,
+			payload.Raw,
+		)
+	})
+})
 
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_start" &&
-				data.Get("content_block.type").String() == "thinking" {
-				thinkingStartFound = true
-				if data.Get("content_block.signature").Exists() {
-					t.Fatalf(
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream bio policy error", func() {
+		ctx := context.Background()
+		var param any
+
+		outputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			[]byte(`{"messages":[]}`),
+			nil,
+			[]byte(
+				`data: {"type":"error","error":{"code":"bio_policy","message":"This content was flagged for possible biological risk.","param":null,"type":"invalid_request"},"sequence_number":7}`,
+			),
+			&param,
+		)
+		Expect(len(outputs)).To(
+			BeEquivalentTo(1),
+			"expected one error chunk, got %d: %q",
+			len(outputs),
+			outputs,
+		)
+		out := string(outputs[0])
+		Expect(strings.Contains(out, "event: error\n")).To(
+			BeTrue(),
+			"expected Claude SSE error event, got: %q",
+			out,
+		)
+
+		payload, ok := firstClaudeStreamPayloadForEvent(out, "error")
+		Expect(ok).To(BeTrue(), "missing error event payload: %q", out)
+		got := payload.Get("type").String()
+		Expect(got).To(Equal("error"), "type = %q, want error. Payload: %s", got, payload.Raw)
+		got = payload.Get("error.type").String()
+		Expect(got).To(
+			Equal("invalid_request_error"),
+			"error.type = %q, want invalid_request_error. Payload: %s",
+			got,
+			payload.Raw,
+		)
+		got = payload.Get("error.message").String()
+		Expect(got).To(
+			Equal("This content was flagged for possible biological risk."),
+			"error.message = %q. Payload: %s",
+			got,
+			payload.Raw,
+		)
+
+		for _, code := range []string{"content_policy_violation", "image_content_policy_violation"} {
+			var subParam any
+			subOut := ConvertCodexResponseToClaude(
+				ctx,
+				"",
+				[]byte(`{"messages":[]}`),
+				nil,
+				[]byte(`data: {"type":"error","error":{"code":"`+code+`","message":""}}`),
+				&subParam,
+			)
+			Expect(
+				len(subOut),
+			).To(BeEquivalentTo(1), "code %s: expected 1 chunk, got %d", code, len(subOut))
+			subPayload, subOK := firstClaudeStreamPayloadForEvent(string(subOut[0]), "error")
+			Expect(subOK).To(BeTrue(), "code %s: unexpected payload %s", code, subPayload.Raw)
+			Expect(subPayload.Get("error.type").String()).To(
+				Equal("invalid_request_error"),
+				"code %s: unexpected payload %s",
+				code,
+				subPayload.Raw,
+			)
+			Expect(subPayload.Get("error.message").String()).To(
+				Equal(code),
+				"code %s: unexpected payload %s",
+				code,
+				subPayload.Raw,
+			)
+		}
+	})
+})
+
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream error type fallback message", func() {
+		ctx := context.Background()
+		var param any
+
+		outputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			[]byte(`{"messages":[]}`),
+			nil,
+			[]byte(`data: {"type":"error","error":{},"error_type":"overloaded_error"}`),
+			&param,
+		)
+		Expect(len(outputs)).To(
+			BeEquivalentTo(1),
+			"expected one error chunk, got %d: %q",
+			len(outputs),
+			outputs,
+		)
+
+		payload, ok := firstClaudeStreamPayloadForEvent(string(outputs[0]), "error")
+		Expect(ok).To(BeTrue(), "missing error event payload: %q", outputs[0])
+		got := payload.Get("error.type").String()
+		Expect(got).To(
+			Equal("overloaded_error"),
+			"error.type = %q, want overloaded_error. Payload: %s",
+			got,
+			payload.Raw,
+		)
+		got = payload.Get("error.message").String()
+		Expect(got).To(
+			Equal("overloaded_error"),
+			"error.message = %q, want overloaded_error. Payload: %s",
+			got,
+			payload.Raw,
+		)
+	})
+})
+
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking without reasoning item still includes signature field", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
+
+		chunks := [][]byte{
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
+			),
+		}
+
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+
+		thinkingStartFound := false
+		thinkingStopFound := false
+		signatureDeltaFound := false
+
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_start" &&
+					data.Get("content_block.type").String() == "thinking" {
+					thinkingStartFound = true
+					Expect(data.Get("content_block.signature").Exists()).To(
+						BeFalse(),
 						"thinking start block should NOT have signature field without encrypted_content: %s",
 						line,
 					)
 				}
-			}
-			if data.Get("type").String() == "content_block_stop" && data.Get("index").Int() == 0 {
-				thinkingStopFound = true
-			}
-			if data.Get("type").String() == "content_block_delta" &&
-				data.Get("delta.type").String() == "signature_delta" {
-				signatureDeltaFound = true
+				if data.Get("type").String() == "content_block_stop" &&
+					data.Get("index").Int() == 0 {
+					thinkingStopFound = true
+				}
+				if data.Get("type").String() == "content_block_delta" &&
+					data.Get("delta.type").String() == "signature_delta" {
+					signatureDeltaFound = true
+				}
 			}
 		}
-	}
 
-	if !thinkingStartFound {
-		t.Fatal("expected thinking content_block_start event")
-	}
-	if !thinkingStopFound {
-		t.Fatal("expected thinking content_block_stop event")
-	}
-	if signatureDeltaFound {
-		t.Fatal("did not expect signature_delta without encrypted_content")
-	}
-}
+		Expect(thinkingStartFound).To(BeTrue(), "expected thinking content_block_start event")
+		Expect(thinkingStopFound).To(BeTrue(), "expected thinking content_block_stop event")
+		Expect(signatureDeltaFound).To(
+			BeFalse(),
+			"did not expect signature_delta without encrypted_content",
+		)
+	})
+})
 
 // codexThinkingStreamDigest collects the thinking-related events produced by a Codex
 // stream so tests can assert block/signature counts and the reassembled thinking text.
@@ -286,9 +324,7 @@ type codexThinkingStreamDigest struct {
 	Raw        string
 }
 
-func digestCodexThinkingStream(t *testing.T, chunks [][]byte) codexThinkingStreamDigest {
-	t.Helper()
-
+func digestCodexThinkingStream(chunks [][]byte) codexThinkingStreamDigest {
 	ctx := context.Background()
 	originalRequest := []byte(`{"messages":[]}`)
 	var param any
@@ -336,393 +372,448 @@ func digestCodexThinkingStream(t *testing.T, chunks [][]byte) codexThinkingStrea
 	return digest
 }
 
-func TestConvertCodexResponseToClaude_StreamThinkingKeepsSingleBlockAcrossSummaryParts(
-	t *testing.T,
-) {
-	digest := digestCodexThinkingStream(t, [][]byte{
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First part\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second part\"}",
-		),
-	})
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking keeps single block across summary parts", func() {
+		digest := digestCodexThinkingStream([][]byte{
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First part\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second part\"}",
+			),
+		})
 
-	if digest.Starts != 1 {
-		t.Fatalf(
+		Expect(digest.Starts).To(
+			BeEquivalentTo(1),
 			"expected a single thinking block start for one reasoning item, got %d",
 			digest.Starts,
 		)
-	}
-	if digest.Stops != 0 {
-		t.Fatalf(
+		Expect(digest.Stops).To(
+			BeEquivalentTo(0),
 			"expected the thinking block to stay open until output_item.done, got %d stops",
 			digest.Stops,
 		)
-	}
-	if want := "First part\n\nSecond part"; digest.Thinking != want {
-		t.Fatalf("thinking text = %q, want %q", digest.Thinking, want)
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamThinkingEmitsSingleSignatureAcrossMultipartReasoning(
-	t *testing.T,
-) {
-	digest := digestCodexThinkingStream(t, [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_multipart\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First part\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second part\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte("data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\"}}"),
+		want := "First part\n\nSecond part"
+		Expect(
+			digest.Thinking,
+		).To(Equal(want), "thinking text = %q, want %q", digest.Thinking, want)
 	})
+})
 
-	if digest.Starts != 1 || digest.Stops != 1 {
-		t.Fatalf(
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking emits single signature across multipart reasoning", func() {
+		digest := digestCodexThinkingStream([][]byte{
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_multipart\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First part\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second part\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\"}}",
+			),
+		})
+
+		Expect(digest.Starts).To(
+			BeEquivalentTo(1),
 			"expected exactly one thinking block, got %d starts and %d stops",
 			digest.Starts,
 			digest.Stops,
 		)
-	}
-	if len(digest.Signatures) != 1 {
-		t.Fatalf(
+		Expect(digest.Stops).To(
+			BeEquivalentTo(1),
+			"expected exactly one thinking block, got %d starts and %d stops",
+			digest.Starts,
+			digest.Stops,
+		)
+		Expect(len(digest.Signatures)).To(
+			BeEquivalentTo(1),
 			"expected one signature_delta for one reasoning item, got %d: %v",
 			len(digest.Signatures),
 			digest.Signatures,
 		)
-	}
-	// output_item.done omitted encrypted_content here, so the pre-content fallback is expected.
-	if digest.Signatures[0] != "enc_sig_multipart" {
-		t.Fatalf("unexpected signature delta: %q", digest.Signatures[0])
-	}
-	if want := "First part\n\nSecond part"; digest.Thinking != want {
-		t.Fatalf("thinking text = %q, want %q", digest.Thinking, want)
-	}
-}
+		// output_item.done omitted encrypted_content here, so the pre-content fallback is expected.
+		Expect(digest.Signatures[0]).To(
+			Equal("enc_sig_multipart"),
+			"unexpected signature delta: %q",
+			digest.Signatures[0],
+		)
+		want := "First part\n\nSecond part"
+		Expect(
+			digest.Thinking,
+		).To(Equal(want), "thinking text = %q, want %q", digest.Thinking, want)
+	})
+})
 
 // TestConvertCodexResponseToClaude_StreamThinkingNeverEmitsPreContentEncryptedContent guards the
 // real-world shape earlier tests missed: output_item.added carries a fixed-size pre-content
 // snapshot of encrypted_content that always differs from the final value on output_item.done.
 // Emitting that snapshot makes the client replay bogus reasoning items for the rest of the session.
-func TestConvertCodexResponseToClaude_StreamThinkingNeverEmitsPreContentEncryptedContent(
-	t *testing.T,
-) {
-	digest := digestCodexThinkingStream(t, [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_pre_content_snapshot\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part A\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part B\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part C\"}"),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_final\"}}",
-		),
-	})
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking never emits pre content encrypted content", func() {
+		digest := digestCodexThinkingStream([][]byte{
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_pre_content_snapshot\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part A\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part B\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Part C\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_final\"}}",
+			),
+		})
 
-	if digest.Starts != 1 || digest.Stops != 1 {
-		t.Fatalf(
+		Expect(digest.Starts).To(
+			BeEquivalentTo(1),
 			"expected one thinking block for one reasoning item with three summary parts, got %d starts and %d stops",
 			digest.Starts,
 			digest.Stops,
 		)
-	}
-	if len(digest.Signatures) != 1 || digest.Signatures[0] != "enc_sig_final" {
-		t.Fatalf(
+		Expect(digest.Stops).To(
+			BeEquivalentTo(1),
+			"expected one thinking block for one reasoning item with three summary parts, got %d starts and %d stops",
+			digest.Starts,
+			digest.Stops,
+		)
+		Expect(len(digest.Signatures)).To(
+			BeEquivalentTo(1),
 			"expected exactly one signature_delta carrying the final encrypted_content, got %v",
 			digest.Signatures,
 		)
-	}
-	if strings.Contains(digest.Raw, "enc_sig_pre_content_snapshot") {
-		t.Fatal("pre-content encrypted_content snapshot leaked into the Claude stream")
-	}
-	if want := "Part A\n\nPart B\n\nPart C"; digest.Thinking != want {
-		t.Fatalf("thinking text = %q, want %q", digest.Thinking, want)
-	}
-}
+		Expect(digest.Signatures[0]).To(
+			Equal("enc_sig_final"),
+			"expected exactly one signature_delta carrying the final encrypted_content, got %v",
+			digest.Signatures,
+		)
+		Expect(strings.Contains(digest.Raw, "enc_sig_pre_content_snapshot")).To(
+			BeFalse(),
+			"pre-content encrypted_content snapshot leaked into the Claude stream",
+		)
+		want := "Part A\n\nPart B\n\nPart C"
+		Expect(
+			digest.Thinking,
+		).To(Equal(want), "thinking text = %q, want %q", digest.Thinking, want)
+	})
+})
 
 // TestConvertCodexResponseToClaude_StreamThinkingEmitsOneBlockPerReasoningItem checks that two
 // consecutive reasoning items stay separate blocks, each signed with its own final value.
-func TestConvertCodexResponseToClaude_StreamThinkingEmitsOneBlockPerReasoningItem(t *testing.T) {
-	digest := digestCodexThinkingStream(t, [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_pre_1\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First item\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_final_1\"}}",
-		),
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_pre_2\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second item\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_final_2\"}}",
-		),
-	})
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking emits one block per reasoning item", func() {
+		digest := digestCodexThinkingStream([][]byte{
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_pre_1\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First item\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_final_1\"}}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_pre_2\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Second item\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_final_2\"}}",
+			),
+		})
 
-	if digest.Starts != 2 || digest.Stops != 2 {
-		t.Fatalf(
+		Expect(digest.Starts).To(
+			BeEquivalentTo(2),
 			"expected two thinking blocks for two reasoning items, got %d starts and %d stops",
 			digest.Starts,
 			digest.Stops,
 		)
-	}
-	if len(digest.Signatures) != 2 || digest.Signatures[0] != "enc_final_1" ||
-		digest.Signatures[1] != "enc_final_2" {
-		t.Fatalf(
+		Expect(digest.Stops).To(
+			BeEquivalentTo(2),
+			"expected two thinking blocks for two reasoning items, got %d starts and %d stops",
+			digest.Starts,
+			digest.Stops,
+		)
+		Expect(len(digest.Signatures)).To(
+			BeEquivalentTo(2),
 			"expected each block signed with its own final encrypted_content, got %v",
 			digest.Signatures,
 		)
-	}
-	if strings.Contains(digest.Raw, "enc_pre_1") || strings.Contains(digest.Raw, "enc_pre_2") {
-		t.Fatal("pre-content encrypted_content snapshot leaked into the Claude stream")
-	}
-}
+		Expect(digest.Signatures[0]).To(
+			Equal("enc_final_1"),
+			"expected each block signed with its own final encrypted_content, got %v",
+			digest.Signatures,
+		)
+		Expect(digest.Signatures[1]).To(
+			Equal("enc_final_2"),
+			"expected each block signed with its own final encrypted_content, got %v",
+			digest.Signatures,
+		)
+		Expect(strings.Contains(digest.Raw, "enc_pre_1")).To(
+			BeFalse(),
+			"pre-content encrypted_content snapshot leaked into the Claude stream",
+		)
+		Expect(strings.Contains(digest.Raw, "enc_pre_2")).To(
+			BeFalse(),
+			"pre-content encrypted_content snapshot leaked into the Claude stream",
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamThinkingUsesEarlyCapturedSignatureWhenDoneOmitsIt(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking uses early captured signature when done omits it", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_early\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
-		),
-		[]byte("data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\"}}"),
-	}
+		chunks := [][]byte{
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_early\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\"}}",
+			),
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-	signatureDeltaCount := 0
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_delta" &&
-				data.Get("delta.type").String() == "signature_delta" {
-				signatureDeltaCount++
-				if got := data.Get("delta.signature").String(); got != "enc_sig_early" {
-					t.Fatalf("unexpected signature delta: %q", got)
+		signatureDeltaCount := 0
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_delta" &&
+					data.Get("delta.type").String() == "signature_delta" {
+					signatureDeltaCount++
+					got := data.Get("delta.signature").String()
+					Expect(got).To(Equal("enc_sig_early"), "unexpected signature delta: %q", got)
 				}
 			}
 		}
-	}
 
-	if signatureDeltaCount != 1 {
-		t.Fatalf(
+		Expect(signatureDeltaCount).To(
+			BeEquivalentTo(1),
 			"expected signature_delta from early-captured signature, got %d",
 			signatureDeltaCount,
 		)
-	}
-}
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamThinkingUsesFinalDoneSignature(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream thinking uses final done signature", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_initial\"}}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
-		[]byte(
-			"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
-		),
-		[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_final\"}}",
-		),
-	}
-
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-
-	signatureDeltaCount := 0
-	events := []string{}
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_start" &&
-				data.Get("content_block.type").String() == "thinking" {
-				events = append(events, "thinking_start")
-			}
-			if data.Get("type").String() == "content_block_delta" &&
-				data.Get("delta.type").String() == "thinking_delta" {
-				events = append(events, "thinking_delta")
-			}
-			if data.Get("type").String() == "content_block_stop" && data.Get("index").Int() == 0 {
-				events = append(events, "thinking_stop")
-			}
-			if data.Get("type").String() != "content_block_delta" ||
-				data.Get("delta.type").String() != "signature_delta" {
-				continue
-			}
-			events = append(events, "signature_delta")
-			signatureDeltaCount++
-			if got := data.Get("delta.signature").String(); got != "enc_sig_final" {
-				t.Fatalf("signature delta = %q, want final done signature", got)
-			}
+		chunks := [][]byte{
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_initial\"}}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.added\"}"),
+			[]byte(
+				"data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Let me think\"}",
+			),
+			[]byte("data: {\"type\":\"response.reasoning_summary_part.done\"}"),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_final\"}}",
+			),
 		}
-	}
 
-	if signatureDeltaCount != 1 {
-		t.Fatalf("expected one signature_delta, got %d", signatureDeltaCount)
-	}
-	if got, want := strings.Join(events, ","), "thinking_start,thinking_delta,signature_delta,thinking_stop"; got != want {
-		t.Fatalf("thinking event order = %s, want %s", got, want)
-	}
-}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-func TestConvertCodexResponseToClaude_StreamSignatureOnlyReasoningEmitsThinkingSignature(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
-
-	chunks := [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_123\",\"model\":\"gpt-5\"}}",
-		),
-		[]byte(
-			"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_initial\"}}",
-		),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_only\"}}",
-		),
-		[]byte("data: {\"type\":\"response.content_part.added\"}"),
-		[]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}"),
-	}
-
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-
-	thinkingStartFound := false
-	thinkingDeltaFound := false
-	signatureDeltaFound := false
-	thinkingStopFound := false
-	textStartIndex := int64(-1)
-	events := []string{}
-
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_start":
-				if data.Get("content_block.type").String() == "thinking" {
+		signatureDeltaCount := 0
+		events := []string{}
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_start" &&
+					data.Get("content_block.type").String() == "thinking" {
 					events = append(events, "thinking_start")
-					thinkingStartFound = true
-					if got := data.Get("index").Int(); got != 0 {
-						t.Fatalf("thinking block index = %d, want 0", got)
-					}
 				}
-				if data.Get("content_block.type").String() == "text" {
-					events = append(events, "text_start")
-					textStartIndex = data.Get("index").Int()
+				if data.Get("type").String() == "content_block_delta" &&
+					data.Get("delta.type").String() == "thinking_delta" {
+					events = append(events, "thinking_delta")
 				}
-			case "content_block_delta":
-				switch data.Get("delta.type").String() {
-				case "thinking_delta":
-					thinkingDeltaFound = true
-				case "signature_delta":
-					events = append(events, "signature_delta")
-					signatureDeltaFound = true
-					if got := data.Get("index").Int(); got != 0 {
-						t.Fatalf("signature delta index = %d, want 0", got)
-					}
-					if got := data.Get("delta.signature").String(); got != "enc_sig_only" {
-						t.Fatalf("unexpected signature delta: %q", got)
-					}
-				}
-			case "content_block_stop":
-				if data.Get("index").Int() == 0 {
+				if data.Get("type").String() == "content_block_stop" &&
+					data.Get("index").Int() == 0 {
 					events = append(events, "thinking_stop")
-					thinkingStopFound = true
+				}
+				if data.Get("type").String() != "content_block_delta" ||
+					data.Get("delta.type").String() != "signature_delta" {
+					continue
+				}
+				events = append(events, "signature_delta")
+				signatureDeltaCount++
+				got := data.Get("delta.signature").String()
+				Expect(
+					got,
+				).To(Equal("enc_sig_final"), "signature delta = %q, want final done signature", got)
+			}
+		}
+
+		Expect(signatureDeltaCount).To(
+			BeEquivalentTo(1),
+			"expected one signature_delta, got %d",
+			signatureDeltaCount,
+		)
+		got, want := strings.Join(
+			events,
+			",",
+		), "thinking_start,thinking_delta,signature_delta,thinking_stop"
+		Expect(got).To(Equal(want), "thinking event order = %s, want %s", got, want)
+	})
+})
+
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream signature only reasoning emits thinking signature", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
+
+		chunks := [][]byte{
+			[]byte(
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_123\",\"model\":\"gpt-5\"}}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_initial\"}}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"enc_sig_only\"}}",
+			),
+			[]byte("data: {\"type\":\"response.content_part.added\"}"),
+			[]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}"),
+		}
+
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+
+		thinkingStartFound := false
+		thinkingDeltaFound := false
+		signatureDeltaFound := false
+		thinkingStopFound := false
+		textStartIndex := int64(-1)
+		events := []string{}
+
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_start":
+					if data.Get("content_block.type").String() == "thinking" {
+						events = append(events, "thinking_start")
+						thinkingStartFound = true
+						got := data.Get("index").Int()
+						Expect(got).To(BeEquivalentTo(0), "thinking block index = %d, want 0", got)
+					}
+					if data.Get("content_block.type").String() == "text" {
+						events = append(events, "text_start")
+						textStartIndex = data.Get("index").Int()
+					}
+				case "content_block_delta":
+					switch data.Get("delta.type").String() {
+					case "thinking_delta":
+						thinkingDeltaFound = true
+					case "signature_delta":
+						events = append(events, "signature_delta")
+						signatureDeltaFound = true
+						got := data.Get("index").Int()
+						Expect(got).To(BeEquivalentTo(0), "signature delta index = %d, want 0", got)
+						signature := data.Get("delta.signature").String()
+						Expect(
+							signature,
+						).To(Equal("enc_sig_only"), "unexpected signature delta: %q", signature)
+					}
+				case "content_block_stop":
+					if data.Get("index").Int() == 0 {
+						events = append(events, "thinking_stop")
+						thinkingStopFound = true
+					}
 				}
 			}
 		}
-	}
 
-	if !thinkingStartFound {
-		t.Fatal("expected signature-only reasoning to start a thinking block")
-	}
-	if thinkingDeltaFound {
-		t.Fatal("did not expect thinking_delta when upstream omitted summary text")
-	}
-	if !signatureDeltaFound {
-		t.Fatal("expected signature_delta from encrypted_content-only reasoning")
-	}
-	if !thinkingStopFound {
-		t.Fatal("expected signature-only thinking block to stop")
-	}
-	if textStartIndex != 1 {
-		t.Fatalf(
+		Expect(thinkingStartFound).To(
+			BeTrue(),
+			"expected signature-only reasoning to start a thinking block",
+		)
+		Expect(thinkingDeltaFound).To(
+			BeFalse(),
+			"did not expect thinking_delta when upstream omitted summary text",
+		)
+		Expect(signatureDeltaFound).To(
+			BeTrue(),
+			"expected signature_delta from encrypted_content-only reasoning",
+		)
+		Expect(thinkingStopFound).To(BeTrue(), "expected signature-only thinking block to stop")
+		Expect(textStartIndex).To(
+			BeEquivalentTo(1),
 			"text block index = %d, want 1 after signature-only thinking block",
 			textStartIndex,
 		)
-	}
-	if got, want := strings.Join(events, ","), "thinking_start,signature_delta,thinking_stop,text_start"; got != want {
-		t.Fatalf("signature-only event order = %s, want %s", got, want)
-	}
-}
+		got, want := strings.Join(
+			events,
+			",",
+		), "thinking_start,signature_delta,thinking_stop,text_start"
+		Expect(got).To(Equal(want), "signature-only event order = %s, want %s", got, want)
+	})
+})
 
-func TestConvertCodexResponseToClaudeNonStream_ThinkingIncludesSignature(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	response := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("thinking includes signature", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		response := []byte(`{
 		"type":"response.completed",
 		"response":{
 			"id":"resp_123",
@@ -742,696 +833,866 @@ func TestConvertCodexResponseToClaudeNonStream_ThinkingIncludesSignature(t *test
 		}
 	}`)
 
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	parsed := util.ParseGJSONBytesNoCopy(out)
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		parsed := util.ParseGJSONBytesNoCopy(out)
 
-	thinking := parsed.Get("content.0")
-	if thinking.Get("type").String() != "thinking" {
-		t.Fatalf("expected first content block to be thinking, got %s", thinking.Raw)
-	}
-	if got := thinking.Get("signature").String(); got != "enc_sig_nonstream" {
-		t.Fatalf("expected signature to be preserved, got %q", got)
-	}
-	if got := thinking.Get("thinking").String(); got != "internal reasoning" {
-		t.Fatalf("unexpected thinking text: %q", got)
-	}
-}
+		thinking := parsed.Get("content.0")
+		Expect(thinking.Get("type").String()).To(
+			Equal("thinking"),
+			"expected first content block to be thinking, got %s",
+			thinking.Raw,
+		)
+		got := thinking.Get("signature").String()
+		Expect(
+			got,
+		).To(Equal("enc_sig_nonstream"), "expected signature to be preserved, got %q", got)
+		got = thinking.Get("thinking").String()
+		Expect(got).To(Equal("internal reasoning"), "unexpected thinking text: %q", got)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamTextBeforeToolCallsDoesNotEmitGhostStop(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"Read","description":"read"}]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream text before tool calls does not emit ghost stop", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"Read","description":"read"}]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(
-			`data: {"type":"response.created","response":{"id":"resp_1","model":"grok-composer-2.5-fast"}}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"message","status":"in_progress"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.content_part.added","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_text.delta","delta":"查看项目的 README 和核心入口，以便准确说明项目用途。\n","output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read","status":"in_progress"},"output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.delta","delta":"{\"path\":\"/tmp/README.md\"}","output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.done","arguments":"{\"path\":\"/tmp/README.md\"}","output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"path\":\"/tmp/README.md\"}"},"output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read","status":"in_progress"},"output_index":3}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.delta","delta":"{\"path\":\"/tmp/main.go\"}","output_index":3}`,
-		),
-		[]byte(
-			`data: {"type":"response.content_part.done","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"message","status":"completed"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.done","arguments":"{\"path\":\"/tmp/main.go\"}","output_index":3}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"path\":\"/tmp/main.go\"}"},"output_index":3}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`,
-		),
-	}
+		chunks := [][]byte{
+			[]byte(
+				`data: {"type":"response.created","response":{"id":"resp_1","model":"grok-composer-2.5-fast"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"message","status":"in_progress"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.content_part.added","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_text.delta","delta":"查看项目的 README 和核心入口，以便准确说明项目用途。\n","output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read","status":"in_progress"},"output_index":2}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.delta","delta":"{\"path\":\"/tmp/README.md\"}","output_index":2}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.done","arguments":"{\"path\":\"/tmp/README.md\"}","output_index":2}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"path\":\"/tmp/README.md\"}"},"output_index":2}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read","status":"in_progress"},"output_index":3}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.delta","delta":"{\"path\":\"/tmp/main.go\"}","output_index":3}`,
+			),
+			[]byte(
+				`data: {"type":"response.content_part.done","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"message","status":"completed"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.done","arguments":"{\"path\":\"/tmp/main.go\"}","output_index":3}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"path\":\"/tmp/main.go\"}"},"output_index":3}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`,
+			),
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-	var startIndices []int64
-	var stopIndices []int64
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_start":
-				startIndices = append(startIndices, data.Get("index").Int())
-			case "content_block_stop":
-				stopIndices = append(stopIndices, data.Get("index").Int())
+		var startIndices []int64
+		var stopIndices []int64
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_start":
+					startIndices = append(startIndices, data.Get("index").Int())
+				case "content_block_stop":
+					stopIndices = append(stopIndices, data.Get("index").Int())
+				}
 			}
 		}
-	}
 
-	if len(startIndices) != 3 {
-		t.Fatalf("expected 3 content_block_start events (text + 2 tools), got %v", startIndices)
-	}
-	if len(stopIndices) != 3 {
-		t.Fatalf("expected 3 content_block_stop events, got %v", stopIndices)
-	}
-	if startIndices[0] != 0 || startIndices[1] != 1 || startIndices[2] != 2 {
-		t.Fatalf("unexpected start indices: %v", startIndices)
-	}
-	if stopIndices[0] != 0 || stopIndices[1] != 1 || stopIndices[2] != 2 {
-		t.Fatalf("unexpected stop indices: %v", stopIndices)
-	}
-}
+		Expect(len(startIndices)).To(
+			BeEquivalentTo(3),
+			"expected 3 content_block_start events (text + 2 tools), got %v",
+			startIndices,
+		)
+		Expect(len(stopIndices)).To(
+			BeEquivalentTo(3),
+			"expected 3 content_block_stop events, got %v",
+			stopIndices,
+		)
+		Expect(startIndices[0]).To(BeEquivalentTo(0), "unexpected start indices: %v", startIndices)
+		Expect(startIndices[1]).To(BeEquivalentTo(1), "unexpected start indices: %v", startIndices)
+		Expect(startIndices[2]).To(BeEquivalentTo(2), "unexpected start indices: %v", startIndices)
+		Expect(stopIndices[0]).To(BeEquivalentTo(0), "unexpected stop indices: %v", stopIndices)
+		Expect(stopIndices[1]).To(BeEquivalentTo(1), "unexpected stop indices: %v", stopIndices)
+		Expect(stopIndices[2]).To(BeEquivalentTo(2), "unexpected stop indices: %v", stopIndices)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamFunctionCallDefersStartUntilDoneName(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"web_search","description":"search"}]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream function call defers start until done name", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"web_search","description":"search"}]}`)
+		var param any
 
-	_ = ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		originalRequest,
-		nil,
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		&param,
-	)
-	addedOutputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		originalRequest,
-		nil,
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"},"output_index":1}`,
-		),
-		&param,
-	)
-	argumentsOutputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		originalRequest,
-		nil,
-		[]byte(
-			`data: {"type":"response.function_call_arguments.done","arguments":"{\"query\":\"example\"}","output_index":1}`,
-		),
-		&param,
-	)
-	doneOutputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		originalRequest,
-		nil,
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"web_search","arguments":"{\"query\":\"example\"}"},"output_index":1}`,
-		),
-		&param,
-	)
+		_ = ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			originalRequest,
+			nil,
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			&param,
+		)
+		addedOutputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			originalRequest,
+			nil,
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"},"output_index":1}`,
+			),
+			&param,
+		)
+		argumentsOutputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			originalRequest,
+			nil,
+			[]byte(
+				`data: {"type":"response.function_call_arguments.done","arguments":"{\"query\":\"example\"}","output_index":1}`,
+			),
+			&param,
+		)
+		doneOutputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			originalRequest,
+			nil,
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"web_search","arguments":"{\"query\":\"example\"}"},"output_index":1}`,
+			),
+			&param,
+		)
 
-	if bytes.Contains(bytes.Join(addedOutputs, nil), []byte(`"content_block_start"`)) {
-		t.Fatalf("function_call without name must not emit content_block_start: %q", addedOutputs)
-	}
-	if bytes.Contains(bytes.Join(argumentsOutputs, nil), []byte(`"input_json_delta"`)) {
-		t.Fatalf(
+		Expect(bytes.Contains(bytes.Join(addedOutputs, nil), []byte(`"content_block_start"`))).To(
+			BeFalse(),
+			"function_call without name must not emit content_block_start: %q",
+			addedOutputs,
+		)
+		Expect(bytes.Contains(bytes.Join(argumentsOutputs, nil), []byte(`"input_json_delta"`))).To(
+			BeFalse(),
 			"arguments must be buffered until the tool name is available: %q",
 			argumentsOutputs,
 		)
-	}
 
-	var toolStartCount int
-	var toolStopCount int
-	var argumentDeltas []string
-	for _, out := range doneOutputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_start":
-				if data.Get("content_block.type").String() != "tool_use" {
+		var toolStartCount int
+		var toolStopCount int
+		var argumentDeltas []string
+		for _, out := range doneOutputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
 					continue
 				}
-				toolStartCount++
-				if got := data.Get("content_block.name").String(); got != "web_search" {
-					t.Fatalf("unexpected tool_use name %q in %s", got, data.Raw)
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_start":
+					if data.Get("content_block.type").String() != "tool_use" {
+						continue
+					}
+					toolStartCount++
+					got := data.Get("content_block.name").String()
+					Expect(
+						got,
+					).To(Equal("web_search"), "unexpected tool_use name %q in %s", got, data.Raw)
+				case "content_block_delta":
+					if data.Get("delta.type").String() == "input_json_delta" {
+						argumentDeltas = append(
+							argumentDeltas,
+							data.Get("delta.partial_json").String(),
+						)
+					}
+				case "content_block_stop":
+					toolStopCount++
 				}
-			case "content_block_delta":
-				if data.Get("delta.type").String() == "input_json_delta" {
-					argumentDeltas = append(argumentDeltas, data.Get("delta.partial_json").String())
-				}
-			case "content_block_stop":
-				toolStopCount++
 			}
 		}
-	}
 
-	if toolStartCount != 1 {
-		t.Fatalf("expected one deferred tool_use start, got %d in %q", toolStartCount, doneOutputs)
-	}
-	if len(argumentDeltas) != 1 || argumentDeltas[0] != `{"query":"example"}` {
-		t.Fatalf("unexpected buffered argument deltas: %v", argumentDeltas)
-	}
-	if toolStopCount != 1 {
-		t.Fatalf("expected one deferred tool_use stop, got %d in %q", toolStopCount, doneOutputs)
-	}
-}
+		Expect(toolStartCount).To(
+			BeEquivalentTo(1),
+			"expected one deferred tool_use start, got %d in %q",
+			toolStartCount,
+			doneOutputs,
+		)
+		Expect(len(argumentDeltas)).To(
+			BeEquivalentTo(1),
+			"unexpected buffered argument deltas: %v",
+			argumentDeltas,
+		)
+		Expect(argumentDeltas[0]).To(
+			Equal(`{"query":"example"}`),
+			"unexpected buffered argument deltas: %v",
+			argumentDeltas,
+		)
+		Expect(toolStopCount).To(
+			BeEquivalentTo(1),
+			"expected one deferred tool_use stop, got %d in %q",
+			toolStopCount,
+			doneOutputs,
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamUnnamedFunctionCallDoneByCallIDKeepsPendingSlots(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream unnamed function call done by call id keeps pending slots", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_first"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_second"},"output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_first","name":"lookup","arguments":"{\"id\":1}"}}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_second","name":"lookup","arguments":"{\"id\":2}"}}`,
-		),
-	}
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_first"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_second"},"output_index":2}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_first","name":"lookup","arguments":"{\"id\":1}"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_second","name":"lookup","arguments":"{\"id\":2}"}}`,
+			),
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+
+		var toolIDs []string
+		var startIndices []int64
+		var stopIndices []int64
+		var argumentDeltas []string
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_start":
+					if data.Get("content_block.type").String() == "tool_use" {
+						toolIDs = append(toolIDs, data.Get("content_block.id").String())
+						startIndices = append(startIndices, data.Get("index").Int())
+					}
+				case "content_block_delta":
+					if data.Get("delta.type").String() == "input_json_delta" {
+						argumentDeltas = append(
+							argumentDeltas,
+							data.Get("delta.partial_json").String(),
+						)
+					}
+				case "content_block_stop":
+					stopIndices = append(stopIndices, data.Get("index").Int())
+				}
+			}
+		}
+
+		Expect(
+			len(toolIDs),
+		).To(BeEquivalentTo(2), "unexpected tool IDs: %v; outputs=%q", toolIDs, outputs)
+		Expect(
+			toolIDs[0],
+		).To(Equal("call_first"), "unexpected tool IDs: %v; outputs=%q", toolIDs, outputs)
+		Expect(toolIDs[1]).To(
+			Equal("call_second"),
+			"unexpected tool IDs: %v; outputs=%q",
+			toolIDs,
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-
-	var toolIDs []string
-	var startIndices []int64
-	var stopIndices []int64
-	var argumentDeltas []string
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_start":
-				if data.Get("content_block.type").String() == "tool_use" {
-					toolIDs = append(toolIDs, data.Get("content_block.id").String())
-					startIndices = append(startIndices, data.Get("index").Int())
-				}
-			case "content_block_delta":
-				if data.Get("delta.type").String() == "input_json_delta" {
-					argumentDeltas = append(argumentDeltas, data.Get("delta.partial_json").String())
-				}
-			case "content_block_stop":
-				stopIndices = append(stopIndices, data.Get("index").Int())
-			}
-		}
-	}
-
-	if len(toolIDs) != 2 || toolIDs[0] != "call_first" || toolIDs[1] != "call_second" {
-		t.Fatalf("unexpected tool IDs: %v; outputs=%q", toolIDs, outputs)
-	}
-	if len(startIndices) != 2 || startIndices[0] != 0 || startIndices[1] != 1 {
-		t.Fatalf("unexpected start indices: %v; outputs=%q", startIndices, outputs)
-	}
-	if len(stopIndices) != 2 || stopIndices[0] != 0 || stopIndices[1] != 1 {
-		t.Fatalf("unexpected stop indices: %v; outputs=%q", stopIndices, outputs)
-	}
-	if len(argumentDeltas) != 2 || argumentDeltas[0] != `{"id":1}` ||
-		argumentDeltas[1] != `{"id":2}` {
-		t.Fatalf("unexpected argument deltas: %v; outputs=%q", argumentDeltas, outputs)
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamDeferredUnnamedFunctionCallDoesNotReserveBlockIndex(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
-	var param any
-
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_hidden"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]},"output_index":2}`,
-		),
-	}
-
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		)
+		Expect(len(startIndices)).To(
+			BeEquivalentTo(2),
+			"unexpected start indices: %v; outputs=%q",
+			startIndices,
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_start" &&
-				data.Get("content_block.type").String() == "text" {
-				if got := data.Get("index").Int(); got != 0 {
-					t.Fatalf("text block index = %d, want 0; outputs=%q", got, outputs)
-				}
-				return
-			}
-		}
-	}
-
-	t.Fatalf("missing text content_block_start; outputs=%q", outputs)
-}
-
-func TestConvertCodexResponseToClaude_StreamTerminalOutputHydratesOpenFunctionCallArguments(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
-	var param any
-
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"lookup"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"query\":\"example\"}"}]}}`,
-		),
-	}
-
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		)
+		Expect(startIndices[0]).To(
+			BeEquivalentTo(0),
+			"unexpected start indices: %v; outputs=%q",
+			startIndices,
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		)
+		Expect(startIndices[1]).To(
+			BeEquivalentTo(1),
+			"unexpected start indices: %v; outputs=%q",
+			startIndices,
+			outputs,
+		)
+		Expect(len(stopIndices)).To(
+			BeEquivalentTo(2),
+			"unexpected stop indices: %v; outputs=%q",
+			stopIndices,
+			outputs,
+		)
+		Expect(stopIndices[0]).To(
+			BeEquivalentTo(0),
+			"unexpected stop indices: %v; outputs=%q",
+			stopIndices,
+			outputs,
+		)
+		Expect(stopIndices[1]).To(
+			BeEquivalentTo(1),
+			"unexpected stop indices: %v; outputs=%q",
+			stopIndices,
+			outputs,
+		)
+		Expect(len(argumentDeltas)).To(
+			BeEquivalentTo(2),
+			"unexpected argument deltas: %v; outputs=%q",
+			argumentDeltas,
+			outputs,
+		)
+		Expect(argumentDeltas[0]).To(
+			Equal(`{"id":1}`),
+			"unexpected argument deltas: %v; outputs=%q",
+			argumentDeltas,
+			outputs,
+		)
+		Expect(argumentDeltas[1]).To(
+			Equal(`{"id":2}`),
+			"unexpected argument deltas: %v; outputs=%q",
+			argumentDeltas,
+			outputs,
+		)
+	})
+})
 
-	var finalArgumentPosition = -1
-	var stopPosition = -1
-	var messageDeltaPosition = -1
-	position := 0
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			position++
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			switch data.Get("type").String() {
-			case "content_block_delta":
-				if data.Get("delta.type").String() == "input_json_delta" &&
-					data.Get("delta.partial_json").String() == `{"query":"example"}` {
-					finalArgumentPosition = position
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream deferred unnamed function call does not reserve block index", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
+		var param any
+
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_hidden"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]},"output_index":2}`,
+			),
+		}
+
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
 				}
-			case "content_block_stop":
-				if data.Get("index").Int() == 0 {
-					stopPosition = position
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_start" &&
+					data.Get("content_block.type").String() == "text" {
+					got := data.Get("index").Int()
+					Expect(
+						got,
+					).To(BeEquivalentTo(0), "text block index = %d, want 0; outputs=%q", got, outputs)
+					return
 				}
-			case "message_delta":
-				messageDeltaPosition = position
 			}
 		}
-	}
 
-	if finalArgumentPosition == -1 {
-		t.Fatalf("missing terminal argument delta; outputs=%q", outputs)
-	}
-	if stopPosition == -1 {
-		t.Fatalf("missing content_block_stop for open function call; outputs=%q", outputs)
-	}
-	if messageDeltaPosition == -1 {
-		t.Fatalf("missing message_delta; outputs=%q", outputs)
-	}
-	if !(finalArgumentPosition < stopPosition && stopPosition < messageDeltaPosition) {
-		t.Fatalf(
+		Fail(fmt.Sprintf("missing text content_block_start; outputs=%q", outputs))
+	})
+})
+
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream terminal output hydrates open function call arguments", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
+		var param any
+
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1","name":"lookup"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"query\":\"example\"}"}]}}`,
+			),
+		}
+
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+
+		var finalArgumentPosition = -1
+		var stopPosition = -1
+		var messageDeltaPosition = -1
+		position := 0
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				position++
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				switch data.Get("type").String() {
+				case "content_block_delta":
+					if data.Get("delta.type").String() == "input_json_delta" &&
+						data.Get("delta.partial_json").String() == `{"query":"example"}` {
+						finalArgumentPosition = position
+					}
+				case "content_block_stop":
+					if data.Get("index").Int() == 0 {
+						stopPosition = position
+					}
+				case "message_delta":
+					messageDeltaPosition = position
+				}
+			}
+		}
+
+		Expect(finalArgumentPosition).NotTo(
+			BeEquivalentTo(-1),
+			"missing terminal argument delta; outputs=%q",
+			outputs,
+		)
+		Expect(stopPosition).NotTo(
+			BeEquivalentTo(-1),
+			"missing content_block_stop for open function call; outputs=%q",
+			outputs,
+		)
+		Expect(messageDeltaPosition).NotTo(
+			BeEquivalentTo(-1),
+			"missing message_delta; outputs=%q",
+			outputs,
+		)
+		Expect(finalArgumentPosition < stopPosition && stopPosition < messageDeltaPosition).To(
+			BeTrue(),
 			"unexpected event order: args=%d stop=%d message_delta=%d; outputs=%q",
 			finalArgumentPosition,
 			stopPosition,
 			messageDeltaPosition,
 			outputs,
 		)
-	}
-}
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamTerminalOutputEmitsPendingUnnamedFunctionCall(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream terminal output emits pending unnamed function call", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.done","arguments":"{\"query\":\"example\"}","output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"query\":\"example\"}"}]}}`,
-		),
-	}
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_1"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.done","arguments":"{\"query\":\"example\"}","output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"query\":\"example\"}"}]}}`,
+			),
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+		outputText := string(bytes.Join(outputs, nil))
+
+		Expect(strings.Count(outputText, `"type":"tool_use"`)).To(
+			BeEquivalentTo(1),
+			"expected one terminal tool_use block, got output:\n%s",
+			outputText,
+		)
+		Expect(strings.Contains(outputText, `"name":"lookup"`)).To(
+			BeTrue(),
+			"expected terminal tool name and arguments, got output:\n%s",
+			outputText,
+		)
+		Expect(strings.Contains(outputText, `"partial_json":"{\"query\":\"example\"}"`)).To(
+			BeTrue(),
+			"expected terminal tool name and arguments, got output:\n%s",
+			outputText,
+		)
+		gotReason, ok := findClaudeStreamStopReason(outputs)
+		Expect(ok).To(BeTrue(), "missing message_delta; outputs=%q", outputs)
+		Expect(gotReason).To(
+			Equal("tool_use"),
+			"stop_reason = %q, want tool_use. Outputs=%q",
+			gotReason,
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-	outputText := string(bytes.Join(outputs, nil))
+		)
+		toolUsePosition := strings.Index(outputText, `"type":"tool_use"`)
+		messageDeltaPosition := strings.Index(outputText, `"type":"message_delta"`)
+		Expect(toolUsePosition).To(
+			BeNumerically(">=", 0),
+			"terminal tool_use must be emitted before message_delta:\n%s",
+			outputText,
+		)
+		Expect(messageDeltaPosition).To(
+			BeNumerically(">=", 0),
+			"terminal tool_use must be emitted before message_delta:\n%s",
+			outputText,
+		)
+		Expect(toolUsePosition).To(
+			BeNumerically("<=", messageDeltaPosition),
+			"terminal tool_use must be emitted before message_delta:\n%s",
+			outputText,
+		)
+	})
+})
 
-	if strings.Count(outputText, `"type":"tool_use"`) != 1 {
-		t.Fatalf("expected one terminal tool_use block, got output:\n%s", outputText)
-	}
-	if !strings.Contains(outputText, `"name":"lookup"`) ||
-		!strings.Contains(outputText, `"partial_json":"{\"query\":\"example\"}"`) {
-		t.Fatalf("expected terminal tool name and arguments, got output:\n%s", outputText)
-	}
-	gotReason, ok := findClaudeStreamStopReason(outputs)
-	if !ok {
-		t.Fatalf("missing message_delta; outputs=%q", outputs)
-	}
-	if gotReason != "tool_use" {
-		t.Fatalf("stop_reason = %q, want tool_use. Outputs=%q", gotReason, outputs)
-	}
-	toolUsePosition := strings.Index(outputText, `"type":"tool_use"`)
-	messageDeltaPosition := strings.Index(outputText, `"type":"message_delta"`)
-	if toolUsePosition < 0 || messageDeltaPosition < 0 || toolUsePosition > messageDeltaPosition {
-		t.Fatalf("terminal tool_use must be emitted before message_delta:\n%s", outputText)
-	}
-}
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream unresolved pending function call does not force tool use stop reason", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
+		var param any
 
-func TestConvertCodexResponseToClaude_StreamUnresolvedPendingFunctionCallDoesNotForceToolUseStopReason(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[{"name":"lookup","description":"lookup"}]}`)
-	var param any
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_hidden"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[]}}`,
+			),
+		}
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_hidden"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[]}}`,
-		),
-	}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+		outputText := string(bytes.Join(outputs, nil))
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
+		Expect(strings.Contains(outputText, `"type":"tool_use"`)).To(
+			BeFalse(),
+			"unresolved pending function_call must not emit tool_use:\n%s",
+			outputText,
+		)
+		gotReason, ok := findClaudeStreamStopReason(outputs)
+		Expect(ok).To(BeTrue(), "missing message_delta; outputs=%q", outputs)
+		Expect(gotReason).To(
+			Equal("end_turn"),
+			"stop_reason = %q, want end_turn. Outputs=%q",
+			gotReason,
 			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-	outputText := string(bytes.Join(outputs, nil))
+		)
+		params, ok := param.(*ConvertCodexResponseToClaudeParams)
+		Expect(ok).To(BeTrue(), "pending function calls were not cleared: %#v", param)
+		Expect(len(params.FunctionCalls)).To(
+			BeEquivalentTo(0),
+			"pending function calls were not cleared: %#v",
+			param,
+		)
+		Expect(len(params.FunctionCallQueue)).To(
+			BeEquivalentTo(0),
+			"pending function calls were not cleared: %#v",
+			param,
+		)
+		Expect(
+			params.LastFunctionCall,
+		).To(BeNil(), "pending function calls were not cleared: %#v", param)
+	})
+})
 
-	if strings.Contains(outputText, `"type":"tool_use"`) {
-		t.Fatalf("unresolved pending function_call must not emit tool_use:\n%s", outputText)
-	}
-	gotReason, ok := findClaudeStreamStopReason(outputs)
-	if !ok {
-		t.Fatalf("missing message_delta; outputs=%q", outputs)
-	}
-	if gotReason != "end_turn" {
-		t.Fatalf("stop_reason = %q, want end_turn. Outputs=%q", gotReason, outputs)
-	}
-	params, ok := param.(*ConvertCodexResponseToClaudeParams)
-	if !ok || len(params.FunctionCalls) != 0 || len(params.FunctionCallQueue) != 0 ||
-		params.LastFunctionCall != nil {
-		t.Fatalf("pending function calls were not cleared: %#v", param)
-	}
-}
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream empty output uses output item done message fallback", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"tools":[]}`)
+		var param any
 
-func TestConvertCodexResponseToClaude_StreamEmptyOutputUsesOutputItemDoneMessageFallback(
-	t *testing.T,
-) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"tools":[]}`)
-	var param any
+		chunks := [][]byte{
+			[]byte(
+				"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},\"output_index\":0}",
+			),
+			[]byte(
+				"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
+			),
+		}
 
-	chunks := [][]byte{
-		[]byte(
-			"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}",
-		),
-		[]byte(
-			"data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},\"output_index\":0}",
-		),
-		[]byte(
-			"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
-		),
-	}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-
-	foundText := false
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
+		foundText := false
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_delta" &&
+					data.Get("delta.type").String() == "text_delta" &&
+					data.Get("delta.text").String() == "ok" {
+					foundText = true
+					break
+				}
 			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_delta" &&
-				data.Get("delta.type").String() == "text_delta" &&
-				data.Get("delta.text").String() == "ok" {
-				foundText = true
+			if foundText {
 				break
 			}
 		}
-		if foundText {
-			break
-		}
-	}
-	if !foundText {
-		t.Fatalf(
+		Expect(foundText).To(
+			BeTrue(),
 			"expected fallback content from response.output_item.done message; outputs=%q",
 			outputs,
 		)
-	}
-}
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamWebSearchCallEmitsClaudeServerToolBlocks(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream web search call emits claude server tool blocks", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{
 		"tools":[{"type":"web_search_20250305","name":"web_search"}],
 		"messages":[{"role":"user","content":"search weather"}]
 	}`)
-	var param any
+		var param any
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"id":"ws_123","type":"web_search_call","status":"in_progress"}}`,
-		),
-		[]byte(`data: {"type":"response.web_search_call.searching","item_id":"ws_123"}`),
-		[]byte(`data: {"type":"response.web_search_call.completed","item_id":"ws_123"}`),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"id":"ws_123","type":"web_search_call","status":"completed","action":{"type":"search","query":"search weather"}}}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2}}}`,
-		),
-	}
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-	outputText := string(bytes.Join(outputs, nil))
-
-	for _, needle := range []string{
-		`"type":"server_tool_use"`,
-		`"id":"ws_123"`,
-		`"type":"web_search_tool_result"`,
-		`event: message_stop`,
-	} {
-		if !strings.Contains(outputText, needle) {
-			t.Fatalf("stream output missing %s:\n%s", needle, outputText)
+		chunks := [][]byte{
+			[]byte(
+				`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"id":"ws_123","type":"web_search_call","status":"in_progress"}}`,
+			),
+			[]byte(`data: {"type":"response.web_search_call.searching","item_id":"ws_123"}`),
+			[]byte(`data: {"type":"response.web_search_call.completed","item_id":"ws_123"}`),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"id":"ws_123","type":"web_search_call","status":"completed","action":{"type":"search","query":"search weather"}}}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2}}}`,
+			),
 		}
-	}
-	serverToolIndex := strings.Index(outputText, `"type":"server_tool_use"`)
-	resultIndex := strings.Index(outputText, `"type":"web_search_tool_result"`)
-	if serverToolIndex < 0 || resultIndex < 0 || resultIndex < serverToolIndex {
-		t.Fatalf("web_search_tool_result must follow server_tool_use:\n%s", outputText)
-	}
-	if !strings.Contains(outputText, `partial_json`) ||
-		!strings.Contains(outputText, "search weather") {
-		t.Fatalf(
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+		outputText := string(bytes.Join(outputs, nil))
+
+		for _, needle := range []string{
+			`"type":"server_tool_use"`,
+			`"id":"ws_123"`,
+			`"type":"web_search_tool_result"`,
+			`event: message_stop`,
+		} {
+			Expect(strings.Contains(outputText, needle)).To(
+				BeTrue(),
+				"stream output missing %s:\n%s",
+				needle,
+				outputText,
+			)
+		}
+		serverToolIndex := strings.Index(outputText, `"type":"server_tool_use"`)
+		resultIndex := strings.Index(outputText, `"type":"web_search_tool_result"`)
+		Expect(serverToolIndex).To(
+			BeNumerically(">=", 0),
+			"web_search_tool_result must follow server_tool_use:\n%s",
+			outputText,
+		)
+		Expect(resultIndex).To(
+			BeNumerically(">=", 0),
+			"web_search_tool_result must follow server_tool_use:\n%s",
+			outputText,
+		)
+		Expect(resultIndex).To(
+			BeNumerically(">=", serverToolIndex),
+			"web_search_tool_result must follow server_tool_use:\n%s",
+			outputText,
+		)
+		Expect(strings.Contains(outputText, `partial_json`)).To(
+			BeTrue(),
 			"expected web search query delta after populated output_item.done:\n%s",
 			outputText,
 		)
-	}
-}
+		Expect(strings.Contains(outputText, "search weather")).To(
+			BeTrue(),
+			"expected web search query delta after populated output_item.done:\n%s",
+			outputText,
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamWebSearchCallReusesFallbackToolUseID(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(
-		`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
-	)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream web search call reuses fallback tool use id", func() {
+		ctx := context.Background()
+		originalRequest := []byte(
+			`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
+		)
+		var param any
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"web_search_call","status":"in_progress"}}`,
-		),
-		[]byte(`data: {"type":"response.web_search_call.completed","item_id":"ws_from_upstream"}`),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"id":"ws_from_upstream","type":"web_search_call","status":"completed","action":{"type":"search","query":"search weather"}}}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2}}}`,
-		),
-	}
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
-	outputText := string(bytes.Join(outputs, nil))
+		chunks := [][]byte{
+			[]byte(
+				`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"web_search_call","status":"in_progress"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.web_search_call.completed","item_id":"ws_from_upstream"}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"id":"ws_from_upstream","type":"web_search_call","status":"completed","action":{"type":"search","query":"search weather"}}}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2}}}`,
+			),
+		}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
+		outputText := string(bytes.Join(outputs, nil))
 
-	if strings.Count(outputText, `"type":"server_tool_use"`) != 1 {
-		t.Fatalf("expected exactly one server_tool_use block, got output:\n%s", outputText)
-	}
-	if !strings.Contains(outputText, `"tool_use_id":"ws_from_upstream"`) {
-		t.Fatalf("expected web_search_tool_result to reuse fallback tool_use_id:\n%s", outputText)
-	}
-}
+		Expect(strings.Count(outputText, `"type":"server_tool_use"`)).To(
+			BeEquivalentTo(1),
+			"expected exactly one server_tool_use block, got output:\n%s",
+			outputText,
+		)
+		Expect(strings.Contains(outputText, `"tool_use_id":"ws_from_upstream"`)).To(
+			BeTrue(),
+			"expected web_search_tool_result to reuse fallback tool_use_id:\n%s",
+			outputText,
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaude_StreamWebSearchCallActionSources(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream web search call action sources", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{
 		"tools":[{"type":"web_search_20250305","name":"web_search"}],
 		"messages":[{"role":"user","content":"search xai docs"}]
 	}`)
-	var param any
+		var param any
 
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"grok-4"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"id":"ws_123","type":"web_search_call","status":"in_progress"}}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"id":"ws_123","type":"web_search_call","status":"completed","action":{"type":"search","query":"xAI web search docs","sources":[{"type":"url","url":"https://docs.x.ai/developers/tools/web-search","title":"xAI Docs"},{"type":"url","url":"https://example.com/notitle"},{"type":"url","url":""},{"type":"url","url":"   "}]}}}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":5,"output_tokens":10}}}`,
-		),
-	}
-	var outputs [][]byte
-	for _, chunk := range chunks {
-		outputs = append(
-			outputs,
-			ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
-	}
+		chunks := [][]byte{
+			[]byte(`data: {"type":"response.created","response":{"id":"resp_1","model":"grok-4"}}`),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"id":"ws_123","type":"web_search_call","status":"in_progress"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"id":"ws_123","type":"web_search_call","status":"completed","action":{"type":"search","query":"xAI web search docs","sources":[{"type":"url","url":"https://docs.x.ai/developers/tools/web-search","title":"xAI Docs"},{"type":"url","url":"https://example.com/notitle"},{"type":"url","url":""},{"type":"url","url":"   "}]}}}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"stop_reason":"stop","usage":{"input_tokens":5,"output_tokens":10}}}`,
+			),
+		}
+		var outputs [][]byte
+		for _, chunk := range chunks {
+			outputs = append(
+				outputs,
+				ConvertCodexResponseToClaude(ctx, "", originalRequest, nil, chunk, &param)...)
+		}
 
-	var webSearchResultBlock ojson.Result
-	for _, out := range outputs {
-		for _, line := range strings.Split(string(out), "\n") {
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if data.Get("type").String() == "content_block_start" &&
-				data.Get("content_block.type").String() == "web_search_tool_result" {
-				webSearchResultBlock = data.Get("content_block")
+		var webSearchResultBlock ojson.Result
+		for _, out := range outputs {
+			for _, line := range strings.Split(string(out), "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				data := ojson.Parse(strings.TrimPrefix(line, "data: "))
+				if data.Get("type").String() == "content_block_start" &&
+					data.Get("content_block.type").String() == "web_search_tool_result" {
+					webSearchResultBlock = data.Get("content_block")
+				}
 			}
 		}
-	}
 
-	if !webSearchResultBlock.Exists() {
-		t.Fatalf("expected web_search_tool_result block in stream output")
-	}
-	content := webSearchResultBlock.Get("content").Array()
-	if len(content) != 2 {
-		t.Fatalf(
+		Expect(webSearchResultBlock.Exists()).To(
+			BeTrue(),
+			"expected web_search_tool_result block in stream output",
+		)
+		content := webSearchResultBlock.Get("content").Array()
+		Expect(len(content)).To(
+			BeEquivalentTo(2),
 			"web_search_tool_result.content length = %d, want 2; raw: %s",
 			len(content),
 			webSearchResultBlock.Get("content").Raw,
 		)
-	}
-	if got := content[0].Get("url").String(); got != "https://docs.x.ai/developers/tools/web-search" {
-		t.Errorf("content[0].url = %q, want https://docs.x.ai/developers/tools/web-search", got)
-	}
-	if got := content[0].Get("title").String(); got != "xAI Docs" {
-		t.Errorf("content[0].title = %q, want xAI Docs", got)
-	}
-	if got := content[1].Get("url").String(); got != "https://example.com/notitle" {
-		t.Errorf("content[1].url = %q, want https://example.com/notitle", got)
-	}
-	if got := content[1].Get("title").String(); got != "https://example.com/notitle" {
-		t.Errorf("content[1].title = %q, want https://example.com/notitle (fallback to url)", got)
-	}
-}
+		got := content[0].Get("url").String()
+		Expect(got).To(
+			Equal("https://docs.x.ai/developers/tools/web-search"),
+			"content[0].url = %q, want https://docs.x.ai/developers/tools/web-search",
+			got,
+		)
+		got = content[0].Get("title").String()
+		Expect(got).To(Equal("xAI Docs"), "content[0].title = %q, want xAI Docs", got)
+		got = content[1].Get("url").String()
+		Expect(got).To(
+			Equal("https://example.com/notitle"),
+			"content[1].url = %q, want https://example.com/notitle",
+			got,
+		)
+		got = content[1].Get("title").String()
+		Expect(got).To(
+			Equal("https://example.com/notitle"),
+			"content[1].title = %q, want https://example.com/notitle (fallback to url)",
+			got,
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaude_ShortensLongToolUseIDs(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaude_ShortensLongToolUseIDs", func() {
 	longCallID := "call_" + strings.Repeat("a", 62)
-	if len(longCallID) <= 64 {
-		t.Fatalf("test setup error: longCallID length = %d, want > 64", len(longCallID))
-	}
+	BeforeEach(func() {
+		Expect(len(longCallID)).To(
+			BeNumerically(">", 64),
+			"test setup error: longCallID length = %d, want > 64",
+			len(longCallID),
+		)
+	})
 
-	t.Run("stream", func(t *testing.T) {
+	It("stream", func() {
 		ctx := context.Background()
 		originalRequest := []byte(
 			`{"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}]}`,
@@ -1463,18 +1724,17 @@ func TestConvertCodexResponseToClaude_ShortensLongToolUseIDs(t *testing.T) {
 			}
 		}
 
-		if toolID == "" {
-			t.Fatalf("missing stream tool_use block. Outputs=%q", outputs)
-		}
-		if len(toolID) > 64 {
-			t.Fatalf("stream tool_use id length = %d, want <= 64: %q", len(toolID), toolID)
-		}
-		if toolID == longCallID {
-			t.Fatalf("stream tool_use id was not shortened: %q", toolID)
-		}
+		Expect(toolID).NotTo(Equal(""), "missing stream tool_use block. Outputs=%q", outputs)
+		Expect(len(toolID)).To(
+			BeNumerically("<=", 64),
+			"stream tool_use id length = %d, want <= 64: %q",
+			len(toolID),
+			toolID,
+		)
+		Expect(toolID).NotTo(Equal(longCallID), "stream tool_use id was not shortened: %q", toolID)
 	})
 
-	t.Run("nonstream", func(t *testing.T) {
+	It("nonstream", func() {
 		ctx := context.Background()
 		originalRequest := []byte(
 			`{"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}]}`,
@@ -1491,19 +1751,20 @@ func TestConvertCodexResponseToClaude_ShortensLongToolUseIDs(t *testing.T) {
 
 		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
 		toolID := ojson.GetBytesNoCopy(out, "content.0.id").String()
-		if toolID == "" {
-			t.Fatalf("missing nonstream tool_use id. Output: %s", string(out))
-		}
-		if len(toolID) > 64 {
-			t.Fatalf("nonstream tool_use id length = %d, want <= 64: %q", len(toolID), toolID)
-		}
-		if toolID == longCallID {
-			t.Fatalf("nonstream tool_use id was not shortened: %q", toolID)
-		}
+		Expect(toolID).NotTo(Equal(""), "missing nonstream tool_use id. Output: %s", string(out))
+		Expect(len(toolID)).To(
+			BeNumerically("<=", 64),
+			"nonstream tool_use id length = %d, want <= 64: %q",
+			len(toolID),
+			toolID,
+		)
+		Expect(
+			toolID,
+		).NotTo(Equal(longCallID), "nonstream tool_use id was not shortened: %q", toolID)
 	})
-}
+})
 
-func TestConvertCodexResponseToClaude_StreamStopReasonMapping(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaude_StreamStopReasonMapping", func() {
 	tests := []struct {
 		name       string
 		chunks     [][]byte
@@ -1551,7 +1812,7 @@ func TestConvertCodexResponseToClaude_StreamStopReasonMapping(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(
 				`{"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}]}`,
@@ -1566,121 +1827,139 @@ func TestConvertCodexResponseToClaude_StreamStopReasonMapping(t *testing.T) {
 			}
 
 			got, ok := findClaudeStreamStopReason(outputs)
-			if !ok {
-				t.Fatalf("did not find message_delta stop_reason; outputs=%q", outputs)
-			}
-			if got != tt.wantReason {
-				t.Fatalf("stop_reason = %q, want %q. Outputs=%q", got, tt.wantReason, outputs)
-			}
+			Expect(ok).To(BeTrue(), "did not find message_delta stop_reason; outputs=%q", outputs)
+			Expect(got).To(
+				Equal(tt.wantReason),
+				"stop_reason = %q, want %q. Outputs=%q",
+				got,
+				tt.wantReason,
+				outputs,
+			)
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaude_StreamStopSequenceMapping(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	var param any
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("stream stop sequence mapping", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		var param any
 
-	outputs := ConvertCodexResponseToClaude(
-		ctx,
-		"",
-		originalRequest,
-		nil,
-		[]byte(
-			"data: {\"type\":\"response.completed\",\"response\":{\"stop_reason\":\"stop\",\"stop_sequence\":\"\\nEND\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
-		),
-		&param,
-	)
-	messageDelta, ok := findClaudeStreamMessageDelta(outputs)
-	if !ok {
-		t.Fatalf("did not find message_delta; outputs=%q", outputs)
-	}
-	if got := messageDelta.Get("delta.stop_reason").String(); got != "stop_sequence" {
-		t.Fatalf("stop_reason = %q, want stop_sequence. Outputs=%q", got, outputs)
-	}
-	if got := messageDelta.Get("delta.stop_sequence").String(); got != "\nEND" {
-		t.Fatalf("stop_sequence = %q, want newline END. Outputs=%q", got, outputs)
-	}
-}
-
-func TestConvertCodexResponseToClaudeNonStream_WebSearchCallEmitsServerToolBlocks(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(
-		`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
-	)
-	response := []byte(
-		`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2},"output":[{"type":"web_search_call","id":"ws_123","status":"completed","action":{"type":"search","query":"search weather"}},{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}`,
-	)
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	parsed := util.ParseGJSONBytesNoCopy(out)
-	types := []string{}
-	parsed.Get("content").ForEach(func(_, value ojson.Result) bool {
-		types = append(types, value.Get("type").String())
-		return true
+		outputs := ConvertCodexResponseToClaude(
+			ctx,
+			"",
+			originalRequest,
+			nil,
+			[]byte(
+				"data: {\"type\":\"response.completed\",\"response\":{\"stop_reason\":\"stop\",\"stop_sequence\":\"\\nEND\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}",
+			),
+			&param,
+		)
+		messageDelta, ok := findClaudeStreamMessageDelta(outputs)
+		Expect(ok).To(BeTrue(), "did not find message_delta; outputs=%q", outputs)
+		got := messageDelta.Get("delta.stop_reason").String()
+		Expect(got).To(
+			Equal("stop_sequence"),
+			"stop_reason = %q, want stop_sequence. Outputs=%q",
+			got,
+			outputs,
+		)
+		got = messageDelta.Get("delta.stop_sequence").String()
+		Expect(
+			got,
+		).To(Equal("\nEND"), "stop_sequence = %q, want newline END. Outputs=%q", got, outputs)
 	})
-	for _, want := range []string{"server_tool_use", "web_search_tool_result", "text"} {
-		found := false
-		for _, got := range types {
-			if got == want {
-				found = true
-				break
-			}
-		}
-		if !found {
-			found = strings.Contains(string(out), `"type":"`+want+`"`)
-		}
-		if !found {
-			t.Fatalf("missing content type %s in %s", want, string(out))
-		}
-	}
-	if parsed.Get("content.0.input.query").String() != "search weather" {
-		if !strings.Contains(string(out), "search weather") {
-			t.Fatalf("expected web search query in non-stream output: %s", string(out))
-		}
-	}
-}
+})
 
-func TestConvertCodexResponseToClaudeNonStream_WebSearchStopReasonEndTurn(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(
-		`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
-	)
-	response := []byte(
-		`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2},"output":[{"type":"web_search_call","id":"ws_123","status":"completed","action":{"type":"search","query":"search weather"}},{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}`,
-	)
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	parsed := util.ParseGJSONBytesNoCopy(out)
-	if got := parsed.Get("stop_reason").String(); got != "end_turn" {
-		t.Fatalf(
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("web search call emits server tool blocks", func() {
+		ctx := context.Background()
+		originalRequest := []byte(
+			`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
+		)
+		response := []byte(
+			`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2},"output":[{"type":"web_search_call","id":"ws_123","status":"completed","action":{"type":"search","query":"search weather"}},{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}`,
+		)
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		parsed := util.ParseGJSONBytesNoCopy(out)
+		types := []string{}
+		parsed.Get("content").ForEach(func(_, value ojson.Result) bool {
+			types = append(types, value.Get("type").String())
+			return true
+		})
+		for _, want := range []string{"server_tool_use", "web_search_tool_result", "text"} {
+			found := false
+			for _, got := range types {
+				if got == want {
+					found = true
+					break
+				}
+			}
+			if !found {
+				found = strings.Contains(string(out), `"type":"`+want+`"`)
+			}
+			Expect(found).To(BeTrue(), "missing content type %s in %s", want, string(out))
+		}
+		if parsed.Get("content.0.input.query").String() != "search weather" {
+			Expect(strings.Contains(string(out), "search weather")).To(
+				BeTrue(),
+				"expected web search query in non-stream output: %s",
+				string(out),
+			)
+		}
+	})
+})
+
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("web search stop reason end turn", func() {
+		ctx := context.Background()
+		originalRequest := []byte(
+			`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search weather"}]}`,
+		)
+		response := []byte(
+			`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":3,"output_tokens":2},"output":[{"type":"web_search_call","id":"ws_123","status":"completed","action":{"type":"search","query":"search weather"}},{"type":"message","content":[{"type":"output_text","text":"done"}]}]}}`,
+		)
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		parsed := util.ParseGJSONBytesNoCopy(out)
+		got := parsed.Get("stop_reason").String()
+		Expect(got).To(
+			Equal("end_turn"),
 			"stop_reason = %q, want end_turn when only server web_search and text are present",
 			got,
 		)
-	}
-}
+	})
+})
 
-func TestConvertCodexResponseToClaudeNonStream_WebSearchDedupesEmptyOpenPageItems(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(
-		`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"q"}]}`,
-	)
-	response := []byte(
-		`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"open_page"}},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather"}},{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}`,
-	)
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	if strings.Count(string(out), `"type":"server_tool_use"`) != 1 {
-		t.Fatalf("expected one server_tool_use after dedupe, got %s", string(out))
-	}
-	if !strings.Contains(string(out), "weather") {
-		t.Fatalf("expected populated query item to be kept: %s", string(out))
-	}
-}
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("web search dedupes empty open page items", func() {
+		ctx := context.Background()
+		originalRequest := []byte(
+			`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"q"}]}`,
+		)
+		response := []byte(
+			`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.3-codex-spark","stop_reason":"stop","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"open_page"}},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"weather"}},{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}`,
+		)
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		Expect(strings.Count(string(out), `"type":"server_tool_use"`)).To(
+			BeEquivalentTo(1),
+			"expected one server_tool_use after dedupe, got %s",
+			string(out),
+		)
+		Expect(strings.Contains(string(out), "weather")).To(
+			BeTrue(),
+			"expected populated query item to be kept: %s",
+			string(out),
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaudeNonStream_WebSearchCallActionSources(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(
-		`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search xai docs"}]}`,
-	)
-	response := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("web search call action sources", func() {
+		ctx := context.Background()
+		originalRequest := []byte(
+			`{"tools":[{"type":"web_search_20250305","name":"web_search"}],"messages":[{"role":"user","content":"search xai docs"}]}`,
+		)
+		response := []byte(`{
 		"type":"response.completed",
 		"response":{
 			"id":"resp_1",
@@ -1710,42 +1989,52 @@ func TestConvertCodexResponseToClaudeNonStream_WebSearchCallActionSources(t *tes
 			]
 		}
 	}`)
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	parsed := util.ParseGJSONBytesNoCopy(out)
-	var resultContent ojson.Result
-	parsed.Get("content").ForEach(func(_, block ojson.Result) bool {
-		if block.Get("type").String() == "web_search_tool_result" {
-			resultContent = block.Get("content")
-			return false
-		}
-		return true
-	})
-	if !resultContent.Exists() {
-		t.Fatalf("missing web_search_tool_result in non-stream content: %s", string(out))
-	}
-	contentArray := resultContent.Array()
-	if len(contentArray) != 2 {
-		t.Fatalf(
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		parsed := util.ParseGJSONBytesNoCopy(out)
+		var resultContent ojson.Result
+		parsed.Get("content").ForEach(func(_, block ojson.Result) bool {
+			if block.Get("type").String() == "web_search_tool_result" {
+				resultContent = block.Get("content")
+				return false
+			}
+			return true
+		})
+		Expect(resultContent.Exists()).To(
+			BeTrue(),
+			"missing web_search_tool_result in non-stream content: %s",
+			string(out),
+		)
+		contentArray := resultContent.Array()
+		Expect(len(contentArray)).To(
+			BeEquivalentTo(2),
 			"web_search_tool_result content length = %d, want 2; raw: %s",
 			len(contentArray),
 			resultContent.Raw,
 		)
-	}
-	if got := contentArray[0].Get("url").String(); got != "https://docs.x.ai/developers/tools/web-search" {
-		t.Errorf("content[0].url = %q, want https://docs.x.ai/developers/tools/web-search", got)
-	}
-	if got := contentArray[0].Get("title").String(); got != "xAI Docs" {
-		t.Errorf("content[0].title = %q, want xAI Docs", got)
-	}
-	if got := contentArray[1].Get("url").String(); got != "https://example.com/notitle" {
-		t.Errorf("content[1].url = %q, want https://example.com/notitle", got)
-	}
-	if got := contentArray[1].Get("title").String(); got != "https://example.com/notitle" {
-		t.Errorf("content[1].title = %q, want https://example.com/notitle (fallback to url)", got)
-	}
-}
+		got := contentArray[0].Get("url").String()
+		Expect(got).To(
+			Equal("https://docs.x.ai/developers/tools/web-search"),
+			"content[0].url = %q, want https://docs.x.ai/developers/tools/web-search",
+			got,
+		)
+		got = contentArray[0].Get("title").String()
+		Expect(got).To(Equal("xAI Docs"), "content[0].title = %q, want xAI Docs", got)
+		got = contentArray[1].Get("url").String()
+		Expect(got).To(
+			Equal("https://example.com/notitle"),
+			"content[1].url = %q, want https://example.com/notitle",
+			got,
+		)
+		got = contentArray[1].Get("title").String()
+		Expect(got).To(
+			Equal("https://example.com/notitle"),
+			"content[1].title = %q, want https://example.com/notitle (fallback to url)",
+			got,
+		)
+	})
+})
 
-func TestConvertCodexResponseToClaudeNonStream_StopReasonMapping(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaudeNonStream_StopReasonMapping", func() {
 	tests := []struct {
 		name       string
 		response   []byte
@@ -1810,7 +2099,7 @@ func TestConvertCodexResponseToClaudeNonStream_StopReasonMapping(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(
 				`{"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}]}`,
@@ -1825,17 +2114,23 @@ func TestConvertCodexResponseToClaudeNonStream_StopReasonMapping(t *testing.T) {
 			)
 			parsed := util.ParseGJSONBytesNoCopy(out)
 
-			if got := parsed.Get("stop_reason").String(); got != tt.wantReason {
-				t.Fatalf("stop_reason = %q, want %q. Output: %s", got, tt.wantReason, string(out))
-			}
+			got := parsed.Get("stop_reason").String()
+			Expect(got).To(
+				Equal(tt.wantReason),
+				"stop_reason = %q, want %q. Output: %s",
+				got,
+				tt.wantReason,
+				string(out),
+			)
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaudeNonStream_StopSequenceMapping(t *testing.T) {
-	ctx := context.Background()
-	originalRequest := []byte(`{"messages":[]}`)
-	response := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaudeNonStream", func() {
+	It("stop sequence mapping", func() {
+		ctx := context.Background()
+		originalRequest := []byte(`{"messages":[]}`)
+		response := []byte(`{
 		"type":"response.completed",
 		"response":{
 			"id":"resp_1",
@@ -1847,16 +2142,25 @@ func TestConvertCodexResponseToClaudeNonStream_StopSequenceMapping(t *testing.T)
 		}
 	}`)
 
-	out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
-	parsed := util.ParseGJSONBytesNoCopy(out)
+		out := ConvertCodexResponseToClaudeNonStream(ctx, "", originalRequest, nil, response, nil)
+		parsed := util.ParseGJSONBytesNoCopy(out)
 
-	if got := parsed.Get("stop_reason").String(); got != "stop_sequence" {
-		t.Fatalf("stop_reason = %q, want stop_sequence. Output: %s", got, string(out))
-	}
-	if got := parsed.Get("stop_sequence").String(); got != "\nEND" {
-		t.Fatalf("stop_sequence = %q, want newline END. Output: %s", got, string(out))
-	}
-}
+		got := parsed.Get("stop_reason").String()
+		Expect(got).To(
+			Equal("stop_sequence"),
+			"stop_reason = %q, want stop_sequence. Output: %s",
+			got,
+			string(out),
+		)
+		got = parsed.Get("stop_sequence").String()
+		Expect(got).To(
+			Equal("\nEND"),
+			"stop_sequence = %q, want newline END. Output: %s",
+			got,
+			string(out),
+		)
+	})
+})
 
 func findClaudeStreamStopReason(outputs [][]byte) (string, bool) {
 	messageDelta, ok := findClaudeStreamMessageDelta(outputs)
@@ -1896,7 +2200,7 @@ func firstClaudeStreamPayloadForEvent(output, event string) (ojson.Result, bool)
 	return ojson.Result{}, false
 }
 
-func TestConvertCodexResponseToClaude_StreamPreservesCacheWriteUsage(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaude_StreamPreservesCacheWriteUsage", func() {
 	tests := []struct {
 		name                 string
 		terminalUsageJSON    string
@@ -1956,7 +2260,7 @@ func TestConvertCodexResponseToClaude_StreamPreservesCacheWriteUsage(t *testing.
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(`{"messages":[]}`)
 			var param any
@@ -1984,35 +2288,47 @@ func TestConvertCodexResponseToClaude_StreamPreservesCacheWriteUsage(t *testing.
 			}
 
 			delta, ok := findClaudeStreamMessageDelta(outputs)
-			if !ok {
-				t.Fatalf("missing message_delta event; outputs=%q", outputs)
-			}
+			Expect(ok).To(BeTrue(), "missing message_delta event; outputs=%q", outputs)
 
 			usage := delta.Get("usage")
-			if got := usage.Get("input_tokens").Int(); got != tt.wantInputTokens {
-				t.Fatalf("input_tokens = %d, want %d", got, tt.wantInputTokens)
-			}
-			if got := usage.Get("output_tokens").Int(); got != tt.wantOutputTokens {
-				t.Fatalf("output_tokens = %d, want %d", got, tt.wantOutputTokens)
-			}
-			if got := usage.Get("cache_read_input_tokens").Int(); got != tt.wantCacheReadTokens {
-				t.Fatalf("cache_read_input_tokens = %d, want %d", got, tt.wantCacheReadTokens)
-			}
+			got := usage.Get("input_tokens").Int()
+			Expect(
+				got,
+			).To(Equal(tt.wantInputTokens), "input_tokens = %d, want %d", got, tt.wantInputTokens)
+			got = usage.Get("output_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantOutputTokens),
+				"output_tokens = %d, want %d",
+				got,
+				tt.wantOutputTokens,
+			)
+			got = usage.Get("cache_read_input_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantCacheReadTokens),
+				"cache_read_input_tokens = %d, want %d",
+				got,
+				tt.wantCacheReadTokens,
+			)
 			if tt.wantCacheWriteTokens == 0 {
-				if usage.Get("cache_creation_input_tokens").Exists() {
-					t.Fatalf(
-						"cache_creation_input_tokens should not be emitted when zero; got %v",
-						usage.Get("cache_creation_input_tokens").Raw,
-					)
-				}
-			} else if got := usage.Get("cache_creation_input_tokens").Int(); got != tt.wantCacheWriteTokens {
-				t.Fatalf("cache_creation_input_tokens = %d, want %d", got, tt.wantCacheWriteTokens)
+				Expect(usage.Get("cache_creation_input_tokens").Exists()).To(
+					BeFalse(),
+					"cache_creation_input_tokens should not be emitted when zero; got %v",
+					usage.Get("cache_creation_input_tokens").Raw,
+				)
+			} else {
+				got := usage.Get("cache_creation_input_tokens").Int()
+				Expect(got).To(
+					Equal(tt.wantCacheWriteTokens),
+					"cache_creation_input_tokens = %d, want %d",
+					got,
+					tt.wantCacheWriteTokens,
+				)
 			}
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaudeNonStream_PreservesCacheWriteUsage(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaudeNonStream_PreservesCacheWriteUsage", func() {
 	tests := []struct {
 		name                 string
 		responseJSON         string
@@ -2126,7 +2442,7 @@ func TestConvertCodexResponseToClaudeNonStream_PreservesCacheWriteUsage(t *testi
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(`{"messages":[]}`)
 			out := ConvertCodexResponseToClaudeNonStream(
@@ -2140,30 +2456,44 @@ func TestConvertCodexResponseToClaudeNonStream_PreservesCacheWriteUsage(t *testi
 			parsed := util.ParseGJSONBytesNoCopy(out)
 
 			usage := parsed.Get("usage")
-			if got := usage.Get("input_tokens").Int(); got != tt.wantInputTokens {
-				t.Fatalf("input_tokens = %d, want %d", got, tt.wantInputTokens)
-			}
-			if got := usage.Get("output_tokens").Int(); got != tt.wantOutputTokens {
-				t.Fatalf("output_tokens = %d, want %d", got, tt.wantOutputTokens)
-			}
-			if got := usage.Get("cache_read_input_tokens").Int(); got != tt.wantCacheReadTokens {
-				t.Fatalf("cache_read_input_tokens = %d, want %d", got, tt.wantCacheReadTokens)
-			}
+			got := usage.Get("input_tokens").Int()
+			Expect(
+				got,
+			).To(Equal(tt.wantInputTokens), "input_tokens = %d, want %d", got, tt.wantInputTokens)
+			got = usage.Get("output_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantOutputTokens),
+				"output_tokens = %d, want %d",
+				got,
+				tt.wantOutputTokens,
+			)
+			got = usage.Get("cache_read_input_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantCacheReadTokens),
+				"cache_read_input_tokens = %d, want %d",
+				got,
+				tt.wantCacheReadTokens,
+			)
 			if tt.wantCacheWriteTokens == 0 {
-				if usage.Get("cache_creation_input_tokens").Exists() {
-					t.Fatalf(
-						"cache_creation_input_tokens should not be emitted when zero; got %v",
-						usage.Get("cache_creation_input_tokens").Raw,
-					)
-				}
-			} else if got := usage.Get("cache_creation_input_tokens").Int(); got != tt.wantCacheWriteTokens {
-				t.Fatalf("cache_creation_input_tokens = %d, want %d", got, tt.wantCacheWriteTokens)
+				Expect(usage.Get("cache_creation_input_tokens").Exists()).To(
+					BeFalse(),
+					"cache_creation_input_tokens should not be emitted when zero; got %v",
+					usage.Get("cache_creation_input_tokens").Raw,
+				)
+			} else {
+				got := usage.Get("cache_creation_input_tokens").Int()
+				Expect(got).To(
+					Equal(tt.wantCacheWriteTokens),
+					"cache_creation_input_tokens = %d, want %d",
+					got,
+					tt.wantCacheWriteTokens,
+				)
 			}
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaude_PreservesReasoningUsage(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaude_PreservesReasoningUsage", func() {
 	tests := []struct {
 		name                string
 		terminalUsageJSON   string
@@ -2238,7 +2568,7 @@ func TestConvertCodexResponseToClaude_PreservesReasoningUsage(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(`{"messages":[]}`)
 			var param any
@@ -2266,35 +2596,42 @@ func TestConvertCodexResponseToClaude_PreservesReasoningUsage(t *testing.T) {
 			}
 
 			delta, ok := findClaudeStreamMessageDelta(outputs)
-			if !ok {
-				t.Fatalf("missing message_delta event; outputs=%q", outputs)
-			}
+			Expect(ok).To(BeTrue(), "missing message_delta event; outputs=%q", outputs)
 
 			usage := delta.Get("usage")
-			if got := usage.Get("output_tokens").Int(); got != tt.wantOutputTokens {
-				t.Fatalf("output_tokens = %d, want %d", got, tt.wantOutputTokens)
-			}
+			got := usage.Get("output_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantOutputTokens),
+				"output_tokens = %d, want %d",
+				got,
+				tt.wantOutputTokens,
+			)
 			thinkingNode := usage.Get("output_tokens_details.thinking_tokens")
 			if tt.wantReasoningExist {
-				if !thinkingNode.Exists() {
-					t.Fatalf(
-						"expected output_tokens_details.thinking_tokens to exist, got none in %s",
-						usage.Raw,
-					)
-				}
-				if got := thinkingNode.Int(); got != tt.wantReasoningTokens {
-					t.Fatalf("thinking_tokens = %d, want %d", got, tt.wantReasoningTokens)
-				}
+				Expect(thinkingNode.Exists()).To(
+					BeTrue(),
+					"expected output_tokens_details.thinking_tokens to exist, got none in %s",
+					usage.Raw,
+				)
+				got := thinkingNode.Int()
+				Expect(got).To(
+					Equal(tt.wantReasoningTokens),
+					"thinking_tokens = %d, want %d",
+					got,
+					tt.wantReasoningTokens,
+				)
 			} else {
-				if thinkingNode.Exists() {
-					t.Fatalf("expected output_tokens_details.thinking_tokens to be absent, got %v", thinkingNode.Raw)
-				}
+				Expect(thinkingNode.Exists()).To(
+					BeFalse(),
+					"expected output_tokens_details.thinking_tokens to be absent, got %v",
+					thinkingNode.Raw,
+				)
 			}
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaudeNonStream_PreservesReasoningUsage(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaudeNonStream_PreservesReasoningUsage", func() {
 	tests := []struct {
 		name                string
 		usageJSON           string
@@ -2369,7 +2706,7 @@ func TestConvertCodexResponseToClaudeNonStream_PreservesReasoningUsage(t *testin
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			ctx := context.Background()
 			originalRequest := []byte(`{"messages":[]}`)
 			responseJSON := fmt.Sprintf(`{
@@ -2393,30 +2730,39 @@ func TestConvertCodexResponseToClaudeNonStream_PreservesReasoningUsage(t *testin
 			parsed := util.ParseGJSONBytesNoCopy(out)
 
 			usage := parsed.Get("usage")
-			if got := usage.Get("output_tokens").Int(); got != tt.wantOutputTokens {
-				t.Fatalf("output_tokens = %d, want %d", got, tt.wantOutputTokens)
-			}
+			got := usage.Get("output_tokens").Int()
+			Expect(got).To(
+				Equal(tt.wantOutputTokens),
+				"output_tokens = %d, want %d",
+				got,
+				tt.wantOutputTokens,
+			)
 			thinkingNode := usage.Get("output_tokens_details.thinking_tokens")
 			if tt.wantReasoningExist {
-				if !thinkingNode.Exists() {
-					t.Fatalf(
-						"expected output_tokens_details.thinking_tokens to exist, got none in %s",
-						usage.Raw,
-					)
-				}
-				if got := thinkingNode.Int(); got != tt.wantReasoningTokens {
-					t.Fatalf("thinking_tokens = %d, want %d", got, tt.wantReasoningTokens)
-				}
+				Expect(thinkingNode.Exists()).To(
+					BeTrue(),
+					"expected output_tokens_details.thinking_tokens to exist, got none in %s",
+					usage.Raw,
+				)
+				got := thinkingNode.Int()
+				Expect(got).To(
+					Equal(tt.wantReasoningTokens),
+					"thinking_tokens = %d, want %d",
+					got,
+					tt.wantReasoningTokens,
+				)
 			} else {
-				if thinkingNode.Exists() {
-					t.Fatalf("expected output_tokens_details.thinking_tokens to be absent, got %v", thinkingNode.Raw)
-				}
+				Expect(thinkingNode.Exists()).To(
+					BeFalse(),
+					"expected output_tokens_details.thinking_tokens to be absent, got %v",
+					thinkingNode.Raw,
+				)
 			}
 		})
 	}
-}
+})
 
-func TestExtractResponsesUsage(t *testing.T) {
+var _ = Describe("ExtractResponsesUsage", func() {
 	tests := []struct {
 		name                 string
 		rawUsage             string
@@ -2524,32 +2870,45 @@ func TestExtractResponsesUsage(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		It(tt.name, func() {
 			usage := ojson.Parse(tt.rawUsage)
 			input, output, cached, cacheWrite := extractResponsesUsage(usage)
-			if input != tt.wantInputTokens {
-				t.Fatalf("input_tokens = %d, want %d", input, tt.wantInputTokens)
-			}
-			if output != tt.wantOutputTokens {
-				t.Fatalf("output_tokens = %d, want %d", output, tt.wantOutputTokens)
-			}
-			if cached != tt.wantCachedTokens {
-				t.Fatalf("cached_tokens = %d, want %d", cached, tt.wantCachedTokens)
-			}
-			if cacheWrite != tt.wantCacheWriteTokens {
-				t.Fatalf("cache_write_tokens = %d, want %d", cacheWrite, tt.wantCacheWriteTokens)
-			}
+			Expect(input).To(
+				Equal(tt.wantInputTokens),
+				"input_tokens = %d, want %d",
+				input,
+				tt.wantInputTokens,
+			)
+			Expect(output).To(
+				Equal(tt.wantOutputTokens),
+				"output_tokens = %d, want %d",
+				output,
+				tt.wantOutputTokens,
+			)
+			Expect(cached).To(
+				Equal(tt.wantCachedTokens),
+				"cached_tokens = %d, want %d",
+				cached,
+				tt.wantCachedTokens,
+			)
+			Expect(cacheWrite).To(
+				Equal(tt.wantCacheWriteTokens),
+				"cache_write_tokens = %d, want %d",
+				cacheWrite,
+				tt.wantCacheWriteTokens,
+			)
 		})
 	}
-}
+})
 
-func TestConvertCodexResponseToClaude_RestoresLongMidConversationToolAdditionName(t *testing.T) {
-	// Two >64-char MCP tools that share the same post-"__" suffix so the mid-conversation
-	// tool_addition collides with the top-level tool and receives a "_1" suffix.
-	topLongMCPTool := "mcp__alpha_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
-	midLongMCPTool := "mcp__bravo_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
-	// Use JSON Unicode escape \u005f in "tool\u005faddition" to cover escaped JSON tokens too.
-	originalRequest := []byte(`{
+var _ = Describe("ConvertCodexResponseToClaude", func() {
+	It("restores long mid conversation tool addition name", func() {
+		// Two >64-char MCP tools that share the same post-"__" suffix so the mid-conversation
+		// tool_addition collides with the top-level tool and receives a "_1" suffix.
+		topLongMCPTool := "mcp__alpha_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
+		midLongMCPTool := "mcp__bravo_very_long_server_name_for_testing__deliver_final_subagent_handback_report"
+		// Use JSON Unicode escape \u005f in "tool\u005faddition" to cover escaped JSON tokens too.
+		originalRequest := []byte(`{
 		"model": "gpt-6.1-sol",
 		"tools": [{"name": "` + topLongMCPTool + `", "input_schema": {"type": "object"}}],
 		"messages": [
@@ -2573,84 +2932,93 @@ func TestConvertCodexResponseToClaude_RestoresLongMidConversationToolAdditionNam
 		]
 	}`)
 
-	translatedReq, err := ConvertClaudeRequestToCodex("gpt-6.1-sol", originalRequest, false)
-	if err != nil {
-		t.Fatalf("ConvertClaudeRequestToCodex returned error: %v", err)
-	}
-	topShortName := ojson.GetBytesNoCopy(translatedReq, "tools.0.name").String()
-	midShortName := ojson.GetBytesNoCopy(translatedReq, "input.1.tools.0.name").String()
-	if topShortName == "" || midShortName == "" || topShortName == midShortName {
-		t.Fatalf(
+		translatedReq, err := ConvertClaudeRequestToCodex("gpt-6.1-sol", originalRequest, false)
+		Expect(err).NotTo(HaveOccurred(), "ConvertClaudeRequestToCodex returned error: %v", err)
+		topShortName := ojson.GetBytesNoCopy(translatedReq, "tools.0.name").String()
+		midShortName := ojson.GetBytesNoCopy(translatedReq, "input.1.tools.0.name").String()
+		Expect(topShortName).NotTo(
+			Equal(""),
 			"expected distinct shortened names for colliding MCP tools, got top=%q mid=%q",
 			topShortName,
 			midShortName,
 		)
-	}
-
-	// 1. Streaming response restoration
-	var param any
-	addedEvent := []byte(
-		fmt.Sprintf(
-			`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":""}}`,
+		Expect(midShortName).NotTo(
+			Equal(""),
+			"expected distinct shortened names for colliding MCP tools, got top=%q mid=%q",
+			topShortName,
 			midShortName,
-		),
-	)
-	chunks := ConvertCodexResponseToClaude(
-		context.Background(),
-		"gpt-6.1-sol",
-		originalRequest,
-		nil,
-		addedEvent,
-		&param,
-	)
-	joined := string(bytes.Join(chunks, nil))
-	if !strings.Contains(joined, `"name":"`+midLongMCPTool+`"`) {
-		t.Fatalf(
+		)
+		Expect(topShortName).NotTo(
+			Equal(midShortName),
+			"expected distinct shortened names for colliding MCP tools, got top=%q mid=%q",
+			topShortName,
+			midShortName,
+		)
+
+		// 1. Streaming response restoration
+		var param any
+		addedEvent := []byte(
+			fmt.Sprintf(
+				`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":""}}`,
+				midShortName,
+			),
+		)
+		chunks := ConvertCodexResponseToClaude(
+			context.Background(),
+			"gpt-6.1-sol",
+			originalRequest,
+			nil,
+			addedEvent,
+			&param,
+		)
+		joined := string(bytes.Join(chunks, nil))
+		Expect(strings.Contains(joined, `"name":"`+midLongMCPTool+`"`)).To(
+			BeTrue(),
 			"streaming response did not restore long mid-conversation tool name %q, got: %s",
 			midLongMCPTool,
 			joined,
 		)
-	}
 
-	// 2. Non-streaming response restoration
-	completedEvent := []byte(
-		fmt.Sprintf(
-			`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-6.1-sol","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":"{}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":%q,"arguments":"{}"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
-			topShortName,
-			midShortName,
-		),
-	)
-	nonStreamOut := ConvertCodexResponseToClaudeNonStream(
-		context.Background(),
-		"gpt-6.1-sol",
-		originalRequest,
-		nil,
-		completedEvent,
-		nil,
-	)
-	if got := ojson.GetBytesNoCopy(nonStreamOut, "content.0.name").String(); got != topLongMCPTool {
-		t.Fatalf(
+		// 2. Non-streaming response restoration
+		completedEvent := []byte(
+			fmt.Sprintf(
+				`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-6.1-sol","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":%q,"arguments":"{}"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":%q,"arguments":"{}"}],"usage":{"input_tokens":10,"output_tokens":5}}}`,
+				topShortName,
+				midShortName,
+			),
+		)
+		nonStreamOut := ConvertCodexResponseToClaudeNonStream(
+			context.Background(),
+			"gpt-6.1-sol",
+			originalRequest,
+			nil,
+			completedEvent,
+			nil,
+		)
+		got := ojson.GetBytesNoCopy(nonStreamOut, "content.0.name").String()
+		Expect(got).To(
+			Equal(topLongMCPTool),
 			"non-streaming response content.0.name = %q, want %q; body=%s",
 			got,
 			topLongMCPTool,
 			nonStreamOut,
 		)
-	}
-	if got := ojson.GetBytesNoCopy(nonStreamOut, "content.1.name").String(); got != midLongMCPTool {
-		t.Fatalf(
+		got = ojson.GetBytesNoCopy(nonStreamOut, "content.1.name").String()
+		Expect(got).To(
+			Equal(midLongMCPTool),
 			"non-streaming response content.1.name = %q, want %q; body=%s",
 			got,
 			midLongMCPTool,
 			nonStreamOut,
 		)
-	}
-}
+	})
+})
 
-func TestConvertCodexResponseToClaude_RefusalStreamAndNonStream(t *testing.T) {
+var _ = Describe("ConvertCodexResponseToClaude_RefusalStreamAndNonStream", func() {
 	const refusalText = "I'm sorry, but I can't help with that request."
 	ctx := context.Background()
 
-	t.Run("streamed_refusal_no_duplicate", func(t *testing.T) {
+	It("streamed_refusal_no_duplicate", func() {
 		var param any
 		events := [][]byte{
 			[]byte(
@@ -2685,12 +3053,11 @@ func TestConvertCodexResponseToClaude_RefusalStreamAndNonStream(t *testing.T) {
 			}
 		}
 		got := combined.String()
-		if count := strings.Count(got, refusalText); count != 1 {
-			t.Fatalf("stream refusal count = %d, want 1:\n%s", count, got)
-		}
+		count := strings.Count(got, refusalText)
+		Expect(count).To(BeEquivalentTo(1), "stream refusal count = %d, want 1:\n%s", count, got)
 	})
 
-	t.Run("done_only_refusal_fallback", func(t *testing.T) {
+	It("done_only_refusal_fallback", func() {
 		var param any
 		events := [][]byte{
 			[]byte(
@@ -2710,12 +3077,16 @@ func TestConvertCodexResponseToClaude_RefusalStreamAndNonStream(t *testing.T) {
 			}
 		}
 		got := combined.String()
-		if count := strings.Count(got, refusalText); count != 1 {
-			t.Fatalf("done-only stream refusal count = %d, want 1:\n%s", count, got)
-		}
+		count := strings.Count(got, refusalText)
+		Expect(count).To(
+			BeEquivalentTo(1),
+			"done-only stream refusal count = %d, want 1:\n%s",
+			count,
+			got,
+		)
 	})
 
-	t.Run("empty_refusal_delta_does_not_suppress_done_fallback", func(t *testing.T) {
+	It("empty_refusal_delta_does_not_suppress_done_fallback", func() {
 		var param any
 		events := [][]byte{
 			[]byte(
@@ -2741,18 +3112,23 @@ func TestConvertCodexResponseToClaude_RefusalStreamAndNonStream(t *testing.T) {
 			}
 		}
 		got := combined.String()
-		if count := strings.Count(got, refusalText); count != 1 {
-			t.Fatalf("empty-delta fallback refusal count = %d, want 1:\n%s", count, got)
-		}
+		count := strings.Count(got, refusalText)
+		Expect(count).To(
+			BeEquivalentTo(1),
+			"empty-delta fallback refusal count = %d, want 1:\n%s",
+			count,
+			got,
+		)
 	})
 
-	t.Run("nonstream_refusal", func(t *testing.T) {
+	It("nonstream_refusal", func() {
 		raw := []byte(
 			`{"type":"response.completed","response":{"id":"resp_1","model":"muse-ember-1.0","status":"completed","output":[{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"refusal","refusal":"I'm sorry, but I can't help with that request."}]}]}}`,
 		)
 		out := ConvertCodexResponseToClaudeNonStream(ctx, "muse-ember-1.0", nil, nil, raw, nil)
-		if got := ojson.GetBytesNoCopy(out, "content.0.text").String(); got != refusalText {
-			t.Fatalf("nonstream text = %q, want %q; body=%s", got, refusalText, out)
-		}
+		got := ojson.GetBytesNoCopy(out, "content.0.text").String()
+		Expect(
+			got,
+		).To(Equal(refusalText), "nonstream text = %q, want %q; body=%s", got, refusalText, out)
 	})
-}
+})

@@ -8,9 +8,10 @@ package claude
 import (
 	"context"
 	"strings"
-	"testing"
 
 	"github.com/MoeForge/moego/ojson"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 type codexClaudeContentBlock struct {
@@ -22,9 +23,7 @@ type codexClaudeContentBlock struct {
 	Arguments string
 }
 
-func translateCodexClaudeChunks(t *testing.T, chunks [][]byte) [][]byte {
-	t.Helper()
-
+func translateCodexClaudeChunks(chunks [][]byte) [][]byte {
 	originalRequest := []byte(`{"stream":true,"tools":[{"name":"Read"}]}`)
 	var state any
 	var outputs [][]byte
@@ -44,11 +43,8 @@ func translateCodexClaudeChunks(t *testing.T, chunks [][]byte) [][]byte {
 }
 
 func assertCodexClaudeContentBlockLifecycle(
-	t *testing.T,
 	outputs [][]byte,
 ) []*codexClaudeContentBlock {
-	t.Helper()
-
 	open := make(map[int64]*codexClaudeContentBlock)
 	started := make(map[int64]struct{})
 	blocks := make([]*codexClaudeContentBlock, 0)
@@ -59,24 +55,15 @@ func assertCodexClaudeContentBlockLifecycle(
 				continue
 			}
 			event := ojson.Parse(strings.TrimPrefix(line, "data: "))
-			if messageState == 2 {
-				t.Fatalf("event emitted after message_stop: %s", event.Raw)
-			}
+			Expect(messageState).NotTo(Equal(2), "event emitted after message_stop: %s", event.Raw)
 			index := event.Get("index").Int()
 			switch event.Get("type").String() {
 			case "content_block_start":
-				if messageState != 0 {
-					t.Fatalf("content block started after message terminal events: %s", event.Raw)
-				}
-				if len(open) != 0 {
-					t.Fatalf(
-						"content block start emitted while another block remains open: %v",
-						open,
-					)
-				}
-				if _, exists := started[index]; exists {
-					t.Fatalf("content block index %d was reused", index)
-				}
+				Expect(messageState).To(Equal(0),
+					"content block started after message terminal events: %s", event.Raw)
+				Expect(open).To(BeEmpty(),
+					"content block start emitted while another block remains open: %v", open)
+				Expect(started).NotTo(HaveKey(index), "content block index %d was reused", index)
 				block := &codexClaudeContentBlock{
 					Index: index,
 					Type:  event.Get("content_block.type").String(),
@@ -88,9 +75,7 @@ func assertCodexClaudeContentBlockLifecycle(
 				blocks = append(blocks, block)
 			case "content_block_delta":
 				block := open[index]
-				if block == nil {
-					t.Fatalf("content block delta targets unopened index %d", index)
-				}
+				Expect(block).NotTo(BeNil(), "content block delta targets unopened index %d", index)
 				switch event.Get("delta.type").String() {
 				case "input_json_delta":
 					block.Arguments += event.Get("delta.partial_json").String()
@@ -98,194 +83,192 @@ func assertCodexClaudeContentBlockLifecycle(
 					block.Text += event.Get("delta.text").String()
 				}
 			case "content_block_stop":
-				if open[index] == nil {
-					t.Fatalf("content block stop targets unopened index %d", index)
-				}
+				Expect(open[index]).NotTo(BeNil(),
+					"content block stop targets unopened index %d", index)
 				delete(open, index)
 			case "message_delta":
-				if len(open) != 0 {
-					t.Fatalf("message_delta emitted while content blocks remain open: %v", open)
-				}
-				if messageState != 0 {
-					t.Fatalf("duplicate or out-of-order message_delta: %s", event.Raw)
-				}
+				Expect(open).To(BeEmpty(),
+					"message_delta emitted while content blocks remain open: %v", open)
+				Expect(messageState).To(Equal(0),
+					"duplicate or out-of-order message_delta: %s", event.Raw)
 				messageState = 1
 			case "message_stop":
-				if len(open) != 0 {
-					t.Fatalf("message_stop emitted while content blocks remain open: %v", open)
-				}
-				if messageState != 1 {
-					t.Fatalf("message_stop emitted before message_delta: %s", event.Raw)
-				}
+				Expect(open).To(BeEmpty(),
+					"message_stop emitted while content blocks remain open: %v", open)
+				Expect(messageState).To(Equal(1),
+					"message_stop emitted before message_delta: %s", event.Raw)
 				messageState = 2
 			}
 		}
 	}
-	if len(open) != 0 {
-		t.Fatalf("content blocks remain open: %v", open)
-	}
+	Expect(open).To(BeEmpty(), "content blocks remain open: %v", open)
 	return blocks
 }
 
-func assertParallelCodexClaudeToolCalls(t *testing.T, blocks []*codexClaudeContentBlock) {
-	t.Helper()
-
-	if len(blocks) != 2 {
-		t.Fatalf("content block count = %d, want 2", len(blocks))
-	}
+func assertParallelCodexClaudeToolCalls(blocks []*codexClaudeContentBlock) {
+	Expect(blocks).To(HaveLen(2), "content block count")
 	expectedIDs := []string{"call_a", "call_b"}
 	expectedArguments := []string{`{"file_path":"a"}`, `{"file_path":"b"}`}
 	for index, block := range blocks {
-		if block.Index != int64(index) {
-			t.Fatalf("block %d index = %d, want %d", index, block.Index, index)
-		}
-		if block.Type != "tool_use" || block.Name != "Read" {
-			t.Fatalf("block %d = %#v, want Read tool_use", index, block)
-		}
-		if block.ID != expectedIDs[index] {
-			t.Fatalf("block %d ID = %q, want %q", index, block.ID, expectedIDs[index])
-		}
-		if block.Arguments != expectedArguments[index] {
-			t.Fatalf(
-				"block %d arguments = %q, want %q",
-				index,
-				block.Arguments,
-				expectedArguments[index],
-			)
-		}
+		Expect(block.Index).To(Equal(int64(index)), "block %d index", index)
+		Expect(block.Type).To(Equal("tool_use"), "block %d = %#v, want Read tool_use", index, block)
+		Expect(block.Name).To(Equal("Read"), "block %d = %#v, want Read tool_use", index, block)
+		Expect(block.ID).To(Equal(expectedIDs[index]), "block %d ID", index)
+		Expect(block.Arguments).To(Equal(expectedArguments[index]), "block %d arguments", index)
 	}
 }
 
-func TestConvertCodexResponseToClaude_StreamSerializesInterleavedNamedFunctionCalls(t *testing.T) {
-	tests := []struct {
-		name   string
-		chunks [][]byte
-	}{
-		{
-			name: "first call finishes first",
-			chunks: [][]byte{
-				[]byte(
-					`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"a\"}","output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"b\"}","output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"b\"}","output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"},"output_index":2}`,
-				),
-			},
-		},
-		{
-			name: "second call finishes first",
-			chunks: [][]byte{
-				[]byte(
-					`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"b\"}","output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"b\"}","output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"},"output_index":2}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"a\"}","output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":1}`,
-				),
-				[]byte(
-					`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":1}`,
-				),
-			},
-		},
-	}
+var _ = DescribeTable(
+	"ConvertCodexResponseToClaude stream serializes interleaved named function calls",
+	func(chunks [][]byte) {
+		blocks := assertCodexClaudeContentBlockLifecycle(translateCodexClaudeChunks(chunks))
+		assertParallelCodexClaudeToolCalls(blocks)
+	},
+	Entry("first call finishes first", [][]byte{
+		[]byte(
+			`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"a\"}","output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"b\"}","output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"b\"}","output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"},"output_index":2}`,
+		),
+	}),
+	Entry("second call finishes first", [][]byte{
+		[]byte(
+			`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"b\"}","output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"b\"}","output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"},"output_index":2}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"a\"}","output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":1}`,
+		),
+		[]byte(
+			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":1}`,
+		),
+	}),
+)
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			blocks := assertCodexClaudeContentBlockLifecycle(
-				t,
-				translateCodexClaudeChunks(t, test.chunks),
-			)
-			assertParallelCodexClaudeToolCalls(t, blocks)
-		})
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamDefersOtherContentUntilFunctionCallsClose(
-	t *testing.T,
-) {
-	tests := []struct {
-		name         string
-		functionCall []byte
-		firstBlock   string
-		secondBlock  string
-	}{
-		{
-			name: "named active call",
-			functionCall: []byte(
-				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
+var _ = DescribeTable(
+	"ConvertCodexResponseToClaude stream defers other content until function calls close",
+	func(functionCall []byte, firstBlock, secondBlock string) {
+		chunks := [][]byte{
+			[]byte(
+				`data: {"type":"response.created","response":{"id":"resp_mixed","model":"gpt-5"}}`,
 			),
-			firstBlock:  "tool_use",
-			secondBlock: "text",
-		},
-		{
-			name: "unnamed pending call",
-			functionCall: []byte(
-				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a"},"output_index":0}`,
+			functionCall,
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"message","status":"in_progress"},"output_index":1}`,
 			),
-			firstBlock:  "text",
-			secondBlock: "tool_use",
-		},
-	}
+			[]byte(
+				`data: {"type":"response.content_part.added","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_text.delta","delta":"done","output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.content_part.done","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"message","status":"completed"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":0}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":0}`,
+			),
+			[]byte(
+				`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`,
+			),
+		}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+		blocks := assertCodexClaudeContentBlockLifecycle(translateCodexClaudeChunks(chunks))
+		Expect(blocks).To(HaveLen(2), "content block count")
+		Expect(blocks[0].Index).To(Equal(int64(0)), "unexpected first block: %#v", blocks[0])
+		Expect(blocks[0].Type).To(Equal(firstBlock), "unexpected first block: %#v", blocks[0])
+		Expect(blocks[1].Index).To(Equal(int64(1)), "unexpected second block: %#v", blocks[1])
+		Expect(blocks[1].Type).To(Equal(secondBlock), "unexpected second block: %#v", blocks[1])
+		for _, block := range blocks {
+			switch block.Type {
+			case "tool_use":
+				Expect(
+					block.Arguments,
+				).To(Equal(`{"file_path":"a"}`), "unexpected tool block: %#v", block)
+			case "text":
+				Expect(block.Text).To(Equal("done"), "unexpected text block: %#v", block)
+			}
+		}
+	},
+	Entry("named active call", []byte(
+		`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
+	), "tool_use", "text"),
+	Entry("unnamed pending call", []byte(
+		`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a"},"output_index":0}`,
+	), "text", "tool_use"),
+)
+
+var _ = Describe(
+	"ConvertCodexResponseToClaude stream deferred text closes before thinking starts",
+	func() {
+		It("orders tool_use, text, thinking blocks", func() {
 			chunks := [][]byte{
 				[]byte(
 					`data: {"type":"response.created","response":{"id":"resp_mixed","model":"gpt-5"}}`,
 				),
-				test.functionCall,
 				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"message","status":"in_progress"},"output_index":1}`,
+					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
 				),
 				[]byte(
 					`data: {"type":"response.content_part.added","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
 				),
 				[]byte(
-					`data: {"type":"response.output_text.delta","delta":"done","output_index":1}`,
+					`data: {"type":"response.output_text.delta","delta":"answer","output_index":1}`,
 				),
 				[]byte(
-					`data: {"type":"response.content_part.done","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
+					`data: {"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"enc_initial"},"output_index":2}`,
+				),
+				[]byte(`data: {"type":"response.reasoning_summary_part.added","output_index":2}`),
+				[]byte(
+					`data: {"type":"response.reasoning_summary_text.delta","delta":"thought","output_index":2}`,
 				),
 				[]byte(
-					`data: {"type":"response.output_item.done","item":{"type":"message","status":"completed"},"output_index":1}`,
+					`data: {"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"enc_final"},"output_index":2}`,
 				),
 				[]byte(
 					`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":0}`,
@@ -298,137 +281,84 @@ func TestConvertCodexResponseToClaude_StreamDefersOtherContentUntilFunctionCalls
 				),
 			}
 
-			blocks := assertCodexClaudeContentBlockLifecycle(
-				t,
-				translateCodexClaudeChunks(t, chunks),
-			)
-			if len(blocks) != 2 {
-				t.Fatalf("content block count = %d, want 2", len(blocks))
-			}
-			if blocks[0].Index != 0 || blocks[0].Type != test.firstBlock {
-				t.Fatalf("unexpected first block: %#v", blocks[0])
-			}
-			if blocks[1].Index != 1 || blocks[1].Type != test.secondBlock {
-				t.Fatalf("unexpected second block: %#v", blocks[1])
-			}
-			for _, block := range blocks {
-				switch block.Type {
-				case "tool_use":
-					if block.Arguments != `{"file_path":"a"}` {
-						t.Fatalf("unexpected tool block: %#v", block)
-					}
-				case "text":
-					if block.Text != "done" {
-						t.Fatalf("unexpected text block: %#v", block)
-					}
-				}
-			}
+			blocks := assertCodexClaudeContentBlockLifecycle(translateCodexClaudeChunks(chunks))
+			Expect(blocks).To(HaveLen(3), "content block count")
+			Expect(blocks[0].Index).To(Equal(int64(0)), "unexpected tool block: %#v", blocks[0])
+			Expect(blocks[0].Type).To(Equal("tool_use"), "unexpected tool block: %#v", blocks[0])
+			Expect(
+				blocks[0].Arguments,
+			).To(Equal(`{"file_path":"a"}`), "unexpected tool block: %#v", blocks[0])
+			Expect(blocks[1].Index).To(Equal(int64(1)), "unexpected text block: %#v", blocks[1])
+			Expect(blocks[1].Type).To(Equal("text"), "unexpected text block: %#v", blocks[1])
+			Expect(blocks[1].Text).To(Equal("answer"), "unexpected text block: %#v", blocks[1])
+			Expect(blocks[2].Index).To(Equal(int64(2)), "unexpected thinking block: %#v", blocks[2])
+			Expect(
+				blocks[2].Type,
+			).To(Equal("thinking"), "unexpected thinking block: %#v", blocks[2])
 		})
-	}
-}
+	},
+)
 
-func TestConvertCodexResponseToClaude_StreamDeferredTextClosesBeforeThinkingStarts(t *testing.T) {
-	chunks := [][]byte{
-		[]byte(`data: {"type":"response.created","response":{"id":"resp_mixed","model":"gpt-5"}}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
-		),
-		[]byte(
-			`data: {"type":"response.content_part.added","part":{"type":"output_text"},"content_index":0,"output_index":1}`,
-		),
-		[]byte(`data: {"type":"response.output_text.delta","delta":"answer","output_index":1}`),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"enc_initial"},"output_index":2}`,
-		),
-		[]byte(`data: {"type":"response.reasoning_summary_part.added","output_index":2}`),
-		[]byte(
-			`data: {"type":"response.reasoning_summary_text.delta","delta":"thought","output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"enc_final"},"output_index":2}`,
-		),
-		[]byte(
-			`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":0}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":0}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`,
-		),
-	}
-
-	blocks := assertCodexClaudeContentBlockLifecycle(t, translateCodexClaudeChunks(t, chunks))
-	if len(blocks) != 3 {
-		t.Fatalf("content block count = %d, want 3", len(blocks))
-	}
-	if blocks[0].Index != 0 || blocks[0].Type != "tool_use" ||
-		blocks[0].Arguments != `{"file_path":"a"}` {
-		t.Fatalf("unexpected tool block: %#v", blocks[0])
-	}
-	if blocks[1].Index != 1 || blocks[1].Type != "text" || blocks[1].Text != "answer" {
-		t.Fatalf("unexpected text block: %#v", blocks[1])
-	}
-	if blocks[2].Index != 2 || blocks[2].Type != "thinking" {
-		t.Fatalf("unexpected thinking block: %#v", blocks[2])
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamTerminalMatchesFunctionCallsByOutputIndex(
-	t *testing.T,
-) {
-	chunks := [][]byte{
-		[]byte(
-			`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"Read"},"output_index":0}`,
-		),
-		[]byte(
-			`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"Read"},"output_index":1}`,
-		),
-		[]byte(
-			`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","name":"Read","arguments":"{\"file_path\":\"a\"}"},{"type":"function_call","name":"Read","arguments":"{\"file_path\":\"b\"}"}]}}`,
-		),
-	}
-
-	blocks := assertCodexClaudeContentBlockLifecycle(t, translateCodexClaudeChunks(t, chunks))
-	if len(blocks) != 2 {
-		t.Fatalf("content block count = %d, want 2", len(blocks))
-	}
-	if blocks[0].Index != 0 || blocks[0].Arguments != `{"file_path":"a"}` {
-		t.Fatalf("unexpected first function call: %#v", blocks[0])
-	}
-	if blocks[1].Index != 1 || blocks[1].Arguments != `{"file_path":"b"}` {
-		t.Fatalf("unexpected second function call: %#v", blocks[1])
-	}
-}
-
-func TestConvertCodexResponseToClaude_StreamTerminalHydratesInterleavedFunctionCalls(t *testing.T) {
-	for _, terminalType := range []string{"response.completed", "response.incomplete"} {
-		t.Run(terminalType, func(t *testing.T) {
-			terminal := `data: {"type":"` + terminalType + `","response":{"usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"}]}}`
+var _ = Describe(
+	"ConvertCodexResponseToClaude stream terminal matches function calls by output index",
+	func() {
+		It("hydrates each call from terminal output", func() {
 			chunks := [][]byte{
 				[]byte(
 					`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
 				),
 				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
+					`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"Read"},"output_index":0}`,
 				),
 				[]byte(
-					`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":1}`,
+					`data: {"type":"response.output_item.added","item":{"type":"function_call","name":"Read"},"output_index":1}`,
 				),
 				[]byte(
-					`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":","output_index":0}`,
+					`data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","name":"Read","arguments":"{\"file_path\":\"a\"}"},{"type":"function_call","name":"Read","arguments":"{\"file_path\":\"b\"}"}]}}`,
 				),
-				[]byte(terminal),
 			}
 
-			blocks := assertCodexClaudeContentBlockLifecycle(
-				t,
-				translateCodexClaudeChunks(t, chunks),
-			)
-			assertParallelCodexClaudeToolCalls(t, blocks)
+			blocks := assertCodexClaudeContentBlockLifecycle(translateCodexClaudeChunks(chunks))
+			Expect(blocks).To(HaveLen(2), "content block count")
+			Expect(
+				blocks[0].Index,
+			).To(Equal(int64(0)), "unexpected first function call: %#v", blocks[0])
+			Expect(
+				blocks[0].Arguments,
+			).To(Equal(`{"file_path":"a"}`), "unexpected first function call: %#v", blocks[0])
+			Expect(
+				blocks[1].Index,
+			).To(Equal(int64(1)), "unexpected second function call: %#v", blocks[1])
+			Expect(
+				blocks[1].Arguments,
+			).To(Equal(`{"file_path":"b"}`), "unexpected second function call: %#v", blocks[1])
 		})
-	}
-}
+	},
+)
+
+var _ = DescribeTable(
+	"ConvertCodexResponseToClaude stream terminal hydrates interleaved function calls",
+	func(terminalType string) {
+		terminal := `data: {"type":"` + terminalType + `","response":{"usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},{"type":"function_call","call_id":"call_b","name":"Read","arguments":"{\"file_path\":\"b\"}"}]}}`
+		chunks := [][]byte{
+			[]byte(
+				`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":0}`,
+			),
+			[]byte(
+				`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":1}`,
+			),
+			[]byte(
+				`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":","output_index":0}`,
+			),
+			[]byte(terminal),
+		}
+
+		blocks := assertCodexClaudeContentBlockLifecycle(translateCodexClaudeChunks(chunks))
+		assertParallelCodexClaudeToolCalls(blocks)
+	},
+	Entry("response.completed", "response.completed"),
+	Entry("response.incomplete", "response.incomplete"),
+)
