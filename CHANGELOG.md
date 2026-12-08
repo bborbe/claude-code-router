@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: mount the standard `net/http/pprof` profiling endpoints (`/debug/pprof/`, `cmdline`, `profile`, `symbol`, `trace`) behind `NewAdminLoopbackGuard`, so only a loopback caller can profile the router
+
 ## v0.61.0
 
 - feat: add a native `type: codex` provider that serves Claude Code from a ChatGPT (Codex) subscription with no CLIProxyAPI hop — translates Anthropic `/v1/messages` to the Codex Responses API and back (streaming and non-streaming, tool_use / input_json_delta / tool_result / thinking), injects the OAuth bearer and `Chatgpt-Account-Id`, refreshes the token from `codexAuthFile` (CLIProxyAPI `codex-*.json` files are read as-is), and adds `claude-code-router codex-login` for the PKCE browser login; translator ported from CLIProxyAPI (MIT, see THIRD_PARTY_NOTICES.md)
