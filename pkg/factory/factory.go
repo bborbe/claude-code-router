@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/pprof"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -831,10 +832,29 @@ func providerSaturated(caps []int, inflights []func() int) bool {
 	return true
 }
 
+// registerPprof mounts the five standard net/http/pprof endpoints on mux,
+// each behind NewAdminLoopbackGuard so only a loopback caller can profile the
+// router. The guard wraps every endpoint individually — guarding only the
+// index would leave /debug/pprof/cmdline, which publishes the process's argv,
+// reachable from a remote caller. The router is a stdlib *http.ServeMux, so
+// the handlers are registered directly rather than through a
+// bborbe/http helper.
+func registerPprof(mux *http.ServeMux) {
+	guard := func(next http.Handler) http.Handler {
+		return handler.NewAdminLoopbackGuard(next, handler.IsLoopbackRemoteAddr)
+	}
+	mux.Handle("/debug/pprof/", guard(http.HandlerFunc(pprof.Index)))
+	mux.Handle("/debug/pprof/cmdline", guard(http.HandlerFunc(pprof.Cmdline)))
+	mux.Handle("/debug/pprof/profile", guard(http.HandlerFunc(pprof.Profile)))
+	mux.Handle("/debug/pprof/symbol", guard(http.HandlerFunc(pprof.Symbol)))
+	mux.Handle("/debug/pprof/trace", guard(http.HandlerFunc(pprof.Trace)))
+}
+
 // buildMux wires the operator-local admin handlers and the model router
 // into a ServeMux. Admin endpoints are: /healthz, /readiness, /metrics,
-// /setloglevel/, /enabletrace, /disabletrace, /gc, HEAD /{$}, /api/hello,
-// and the catch-all 404 logger. The model router is wrapped, deepest first,
+// /setloglevel/, /enabletrace, /disabletrace, /gc, the loopback-only
+// /debug/pprof/ profiling endpoints, HEAD /{$}, /api/hello, and the
+// catch-all 404 logger. The model router is wrapped, deepest first,
 // in the session middleware (strips x-session-id outbound and carries it on
 // the context for the upstream pool handler to pin on), then the auth
 // middleware when allowedKeys is non-empty, then the trace middleware when
@@ -895,6 +915,7 @@ func buildMux(
 			handler.IsLoopbackRemoteAddr,
 		),
 	)
+	registerPprof(mux)
 	v1Handler := http.Handler(handler.NewSessionMiddleware(modelRouter))
 	v1Handler = handler.NewAuthMiddleware(v1Handler, allowedKeys)
 	if trace {
