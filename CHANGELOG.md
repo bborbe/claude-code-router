@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.62.0
 
 - feat: mount the standard `net/http/pprof` profiling endpoints (`/debug/pprof/`, `cmdline`, `profile`, `symbol`, `trace`) behind `NewAdminLoopbackGuard`, so only a loopback caller can profile the router
 
