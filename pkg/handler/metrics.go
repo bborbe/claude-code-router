@@ -184,6 +184,17 @@ type Metrics struct {
 	RejectedTotal    *prometheus.CounterVec   // ccrouter_rejected_total{provider,reason}
 	QueueWaitSeconds *prometheus.HistogramVec // ccrouter_queue_wait_seconds{provider}
 	InFlight         *InFlight
+	// slotLoad, when set by SetSlotLoad, mirrors the request, rejection,
+	// output-token and queue-wait observations into the in-process tracker
+	// the live /api/slots view reads. Nil disables the mirroring.
+	slotLoad *SlotLoadTracker
+}
+
+// SetSlotLoad attaches the in-process slot-load tracker so the request,
+// rejection and output-token observations also feed the live /api/slots
+// view. Called once by the factory after wiring; nil-safe.
+func (m *Metrics) SetSlotLoad(tracker *SlotLoadTracker) {
+	m.slotLoad = tracker
 }
 
 // NewMetrics constructs the collectors but does NOT register them. Call
@@ -394,6 +405,9 @@ func (m *Metrics) ObserveRequest(
 ) {
 	m.RequestsTotal.WithLabelValues(provider, model, statusClass(status, isRouterError)).Inc()
 	m.RequestDuration.WithLabelValues(provider, model).Observe(latencySeconds)
+	if m.slotLoad != nil {
+		m.slotLoad.RecordRequest(provider)
+	}
 }
 
 // ObserveRejection increments ccrouter_rejected_total for a 429 the router
@@ -411,6 +425,9 @@ func (m *Metrics) ObserveRequest(
 // silently drop a future reason rather than fail loudly at the call site.
 func (m *Metrics) ObserveRejection(provider, reason string) {
 	m.RejectedTotal.WithLabelValues(provider, reason).Inc()
+	if m.slotLoad != nil {
+		m.slotLoad.RecordRejection(provider)
+	}
 }
 
 // ObserveTokens increments the ccrouter_tokens_total counter by count
@@ -431,6 +448,9 @@ func (m *Metrics) ObserveTokens(provider, model, direction string, count int) {
 		return
 	}
 	m.TokensTotal.WithLabelValues(provider, model, direction).Add(float64(count))
+	if direction == "output" && m.slotLoad != nil {
+		m.slotLoad.RecordOutputTokens(provider, count)
+	}
 }
 
 // ObserveCacheTokens increments the ccrouter_cache_tokens_total counter
