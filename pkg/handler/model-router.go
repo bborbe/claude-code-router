@@ -113,7 +113,7 @@ type ModelRoute struct {
 // `[route]` detail lines, gated by the same per-request sampler decision as
 // the `[req]` line: V(2) is the production default (Go Logging Guide), so
 // the per-request detail lines are sampled (at most once per 10s) and
-// become unconditional at V(3)+.
+// become unconditional at V(4)+.
 //
 // match route → dispatch → observe metrics → emit logs. Each step's
 // branching is local and reads sequentially; extracting any of it into a

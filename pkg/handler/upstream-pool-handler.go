@@ -92,7 +92,7 @@ var realNow = func() libtime.DateTime { return libtime.DateTime(stdtime.Now()) }
 // that session's requests immediately (spec 014 / 017). Each chosen
 // dispatch emits a [route] session=<id> upstream=<url> glog V(2) detail
 // line, gated by the handler's log sampler (at most once per 10s at V(2);
-// unconditional at V(3)+ — NewRequestLogSampler).
+// unconditional at V(4)+ — DefaultSamplerFactory).
 //
 // In a pool with a time-windowed member, a request still queued for its
 // member's slot when the eligible set changes (the 18:00 switch) is handed
@@ -102,7 +102,7 @@ func NewUpstreamPoolHandler(ctx context.Context, members []UpstreamMember) http.
 	return NewUpstreamPoolHandlerWithSampler(
 		ctx,
 		members,
-		NewRequestLogSampler(),
+		liblog.DefaultSamplerFactory.Sampler(),
 	)
 }
 
