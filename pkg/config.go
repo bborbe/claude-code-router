@@ -200,6 +200,19 @@ type Provider struct {
 	// error, see Config.Validate). Absent, null, and empty all mean: this
 	// provider claims no keys, so it is only reachable via glob routing.
 	AllowedApiKeys []string `yaml:"allowedApiKeys,omitempty"                   display:"length"`
+	// Aliases maps model names to the model string this provider expects.
+	// Applied after the provider is selected: the global aliases: map is
+	// merged with this provider's aliases (a provider key overrides the
+	// global entry for the same model name) and the result rewrites the
+	// request's model field before forwarding. Provider alias targets are
+	// NOT required to match any models: glob. Nil / empty = no provider
+	// aliases.
+	Aliases map[string]string `yaml:"aliases,omitempty"`
+	// IgnoreGlobalAliases, when true, drops the top-level aliases: map
+	// for this provider entirely — only this provider's own aliases:
+	// apply. Used by a key-pinned provider that must receive the real
+	// model names the global aliases rewrite away.
+	IgnoreGlobalAliases bool `yaml:"ignoreGlobalAliases,omitempty"`
 	// MaxConcurrentRequests, when > 0, caps how many /v1/* requests this
 	// provider forwards upstream at the same time. Requests beyond the cap
 	// queue for up to MaxConcurrentWaitSeconds; a request still waiting
@@ -866,6 +879,25 @@ func (c *Config) validateAliases(ctx context.Context) error {
 			return errors.New(ctx, fmt.Sprintf(
 				"alias key %q collides with provider name", aliasKey,
 			))
+		}
+	}
+	for name, prov := range c.Providers {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		for aliasKey := range prov.Aliases {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			if _, collides := c.Providers[aliasKey]; collides {
+				return errors.New(ctx, fmt.Sprintf(
+					"provider %q: alias key %q collides with provider name", name, aliasKey,
+				))
+			}
 		}
 	}
 	for aliasKey, target := range c.Aliases {

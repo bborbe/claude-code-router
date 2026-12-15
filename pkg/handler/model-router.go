@@ -134,6 +134,7 @@ func NewModelRouter(
 		defaultHandler,
 		aliases,
 		nil,
+		nil,
 		sampler,
 		metrics,
 		currentDateTime,
@@ -163,10 +164,71 @@ func NewModelRouterWithPools(
 		defaultHandler,
 		aliases,
 		modelPools,
+		nil,
 		sampler,
 		metrics,
 		currentDateTime,
 	)
+}
+
+// NewModelRouterWithProviderAliases is NewModelRouterWithPools with
+// per-provider alias settings: providerAliases maps a provider name to
+// its own aliases and ignoreGlobalAliases flag, applied after the
+// provider is selected (see ProviderAliasConfig). A provider absent
+// from the map keeps the global aliases unchanged.
+func NewModelRouterWithProviderAliases(
+	routes []ModelRoute,
+	defaultProviderName string,
+	defaultHandler http.Handler,
+	aliases map[string]string,
+	modelPools map[string]*ModelPool,
+	providerAliases map[string]ProviderAliasConfig,
+	sampler liblog.Sampler,
+	metrics *Metrics,
+	currentDateTime libtime.CurrentDateTimeGetter,
+) http.Handler {
+	return newModelRouter(
+		routes,
+		defaultProviderName,
+		defaultHandler,
+		aliases,
+		modelPools,
+		providerAliases,
+		sampler,
+		metrics,
+		currentDateTime,
+	)
+}
+
+// ProviderAliasConfig carries one provider's own alias settings:
+// Aliases maps a model name to the model string this provider expects,
+// and IgnoreGlobalAliases drops the top-level aliases map for this
+// provider entirely (only Aliases apply).
+type ProviderAliasConfig struct {
+	Aliases             map[string]string
+	IgnoreGlobalAliases bool
+}
+
+// effectiveAliases returns the alias map applied for one provider:
+// provider aliases merged over the global map (provider wins on the
+// same key), or the provider aliases alone when IgnoreGlobalAliases is
+// set. A provider with no aliases and IgnoreGlobalAliases false gets
+// the global map unchanged.
+func effectiveAliases(global map[string]string, pc ProviderAliasConfig) map[string]string {
+	if pc.IgnoreGlobalAliases {
+		return pc.Aliases
+	}
+	if len(pc.Aliases) == 0 {
+		return global
+	}
+	merged := make(map[string]string, len(global)+len(pc.Aliases))
+	for key, target := range global {
+		merged[key] = target
+	}
+	for key, target := range pc.Aliases {
+		merged[key] = target
+	}
+	return merged
 }
 
 //nolint:gocognit,funlen,maintidx,gocyclo // single-pass request flow: read body → resolve alias →
@@ -176,6 +238,7 @@ func newModelRouter(
 	defaultHandler http.Handler,
 	aliases map[string]string,
 	modelPools map[string]*ModelPool,
+	providerAliases map[string]ProviderAliasConfig,
 	sampler liblog.Sampler,
 	metrics *Metrics,
 	currentDateTime libtime.CurrentDateTimeGetter,
@@ -284,8 +347,82 @@ func newModelRouter(
 			}
 		}
 
+		//nolint:nestif // key-routing scan + glob walk + provider alias rewrite, all skipped for pool-resolved requests
 		if !matchedByPool {
+			// Global aliases still resolve the model name used for provider
+			// selection on the keyless path (keyless behavior unchanged). The
+			// body rewrite itself runs AFTER the provider is chosen, through
+			// that provider's effective alias map: the global aliases merged
+			// with the provider's own aliases (provider wins on the same key),
+			// or the provider's aliases alone when it sets
+			// ignoreGlobalAliases.
+			selectionModel := model
 			if resolved, ok := aliases[model]; ok && model != "" {
+				selectionModel = resolved
+			}
+
+			var closedProvider string
+			matchedByKey := false
+			if presentedKey := PresentedApiKeyFromContext(r.Context()); presentedKey != "" {
+				for _, route := range routes {
+					if containsString(route.AllowedApiKeys, presentedKey) {
+						if !windowEligible(r.Context(), route.Handler) {
+							// The key-pinned provider has no eligible member: fall
+							// through to the glob walk / default (spec 014 DB 4).
+							closedProvider = route.ProviderName
+							break
+						}
+						providerName = route.ProviderName
+						target = route.Handler
+						requiresLeadingSystem = route.RequiresLeadingSystem
+						glog.V(2).Infof("[route] key matched provider=%s", providerName)
+						matchedByKey = true
+						break
+					}
+				}
+			}
+			for _, route := range routes {
+				if matchedByKey {
+					break
+				}
+				ok, _ := path.Match(route.Pattern, selectionModel)
+				if !ok {
+					continue
+				}
+				if !windowEligible(r.Context(), route.Handler) {
+					if closedProvider == "" {
+						closedProvider = route.ProviderName
+					}
+					continue
+				}
+				providerName = route.ProviderName
+				target = route.Handler
+				requiresLeadingSystem = route.RequiresLeadingSystem
+				glog.V(2).
+					Infof("[route] model=%q matched %q -> provider=%s", selectionModel, route.Pattern, providerName)
+				if closedProvider != "" && closedProvider != providerName {
+					glog.V(2).
+						Infof("[route] provider=%s window=closed -> %s", closedProvider, providerName)
+				}
+				break
+			}
+			if sameHandler(target, defaultHandler) && closedProvider != "" {
+				if closedProvider != defaultProviderName {
+					glog.V(2).
+						Infof("[route] provider=%s window=closed -> %s", closedProvider, defaultProviderName)
+				} else {
+					// Last-resort: the default provider itself is closed — serve it
+					// anyway, never an error/429 (spec: closed window is eligibility,
+					// never a failure). The line is the operator's signal.
+					glog.V(2).Infof("[route] provider=%s window=closed", closedProvider)
+				}
+			}
+
+			// Effective alias map for the chosen provider: provider aliases
+			// override global aliases on the same key; ignoreGlobalAliases
+			// drops the global map for this provider entirely.
+			effective := effectiveAliases(aliases, providerAliases[providerName])
+			if resolved, ok := effective[model]; ok && model != "" {
 				rewritten, rerr := rewriteModelField(r.Context(), body, resolved)
 				if rerr != nil {
 					glog.Errorf("[alias] rewrite failed for %q -> %q: %v", model, resolved, rerr)
@@ -339,80 +476,6 @@ func newModelRouter(
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 			model = cleaned
-		}
-
-		// Key routing runs BEFORE the glob walk: a presented x-api-key that
-		// some provider claims pins the dispatch to that provider, and the
-		// glob walk is skipped wholesale. Plain string membership is correct
-		// here — the auth middleware already validated the key in constant
-		// time, so no timing boundary remains (AC 10 is scoped to
-		// auth-middleware.go). The key itself is never logged or written to
-		// the request body; the `[route]` line names the provider only. Both
-		// branches are skipped wholesale for a pool-resolved request — the
-		// model field explicitly named a pool, so the pool pre-step wins.
-		// A provider whose pool has no eligible member (its members' time
-		// windows all exclude "now", spec 014) is skipped by key routing and
-		// the glob walk alike: eligibility is never an error or a 429, the
-		// request falls through to the next matching provider or
-		// default_provider, logged with `window=closed`.
-		//nolint:nestif // key-routing scan + glob walk, both skipped for pool-resolved requests
-		if !matchedByPool {
-			var closedProvider string
-			matchedByKey := false
-			if presentedKey := PresentedApiKeyFromContext(r.Context()); presentedKey != "" {
-				for _, route := range routes {
-					if containsString(route.AllowedApiKeys, presentedKey) {
-						if !windowEligible(r.Context(), route.Handler) {
-							// The key-pinned provider has no eligible member: fall
-							// through to the glob walk / default (spec 014 DB 4).
-							closedProvider = route.ProviderName
-							break
-						}
-						providerName = route.ProviderName
-						target = route.Handler
-						requiresLeadingSystem = route.RequiresLeadingSystem
-						glog.V(2).Infof("[route] key matched provider=%s", providerName)
-						matchedByKey = true
-						break
-					}
-				}
-			}
-			for _, route := range routes {
-				if matchedByKey {
-					break
-				}
-				ok, _ := path.Match(route.Pattern, model)
-				if !ok {
-					continue
-				}
-				if !windowEligible(r.Context(), route.Handler) {
-					if closedProvider == "" {
-						closedProvider = route.ProviderName
-					}
-					continue
-				}
-				providerName = route.ProviderName
-				target = route.Handler
-				requiresLeadingSystem = route.RequiresLeadingSystem
-				glog.V(2).
-					Infof("[route] model=%q matched %q -> provider=%s", model, route.Pattern, providerName)
-				if closedProvider != "" && closedProvider != providerName {
-					glog.V(2).
-						Infof("[route] provider=%s window=closed -> %s", closedProvider, providerName)
-				}
-				break
-			}
-			if sameHandler(target, defaultHandler) && closedProvider != "" {
-				if closedProvider != defaultProviderName {
-					glog.V(2).
-						Infof("[route] provider=%s window=closed -> %s", closedProvider, defaultProviderName)
-				} else {
-					// Last-resort: the default provider itself is closed — serve it
-					// anyway, never an error/429 (spec: closed window is eligibility,
-					// never a failure). The line is the operator's signal.
-					glog.V(2).Infof("[route] provider=%s window=closed", closedProvider)
-				}
-			}
 		}
 
 		// Models whose chat template rejects a system message that is not
