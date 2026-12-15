@@ -2,10 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package api holds the JSON wire contract the slot-load page consumes.
-// The types live here, apart from the handler package that builds them, so
-// tygo can generate frontend/src/types.ts from a package that carries only
-// the contract and no handler internals.
 package api
 
 // SlotVerdict is the per-provider load classification the live page shows.

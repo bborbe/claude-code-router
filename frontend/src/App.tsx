@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import type { SlotLoadSnapshot, SlotProviderLoad } from "./types";
 import { fetchSlots } from "./api";
 
-// The page refreshes every 1.5 s, inside the 1-2 s cadence the live view is
-// specified for — well under Prometheus's 15-60 s scrape/push lag.
+// The page refreshes every 1.5 s: fast enough to watch slot load change,
+// while staying far below Prometheus's 15-60 s scrape/push lag.
 const POLL_MS = 1500;
 
 function fmtLimit(p: SlotProviderLoad): string {

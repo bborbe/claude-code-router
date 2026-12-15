@@ -25,7 +25,11 @@ func NewSlotLoadJSONHandler(tracker *SlotLoadTracker) http.Handler {
 		}
 		body, err := json.Marshal(snapshot)
 		if err != nil {
-			http.Error(w, "marshal slot load failed", http.StatusInternalServerError)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(
+				`{"error":{"code":"INTERNAL","message":"marshal slot load failed","details":{}}}`,
+			))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -32,8 +32,9 @@ const slotLoadBucketSeconds = 5
 const slotLoadBucketCount = SlotLoadWindowSeconds / slotLoadBucketSeconds
 
 // Classification thresholds, per provider over the rolling 5-minute window.
-// These are the agreed starting points (shared with the Grafana "Router
-// load" task) and the single source of truth for the live verdict.
+// These constants are the single source of truth for the live verdict:
+// utilization at or above 90% is good, and any queue signal marks the
+// provider too high.
 const (
 	// SlotUtilizationGoodThreshold is the dispatched/limit ratio at or above
 	// which slot utilization counts as good.
@@ -66,7 +67,7 @@ type SlotVerdictInput struct {
 	OutputTokensPerSecond float64
 }
 
-// ComputeSlotVerdict classifies a provider's load from the agreed thresholds:
+// ComputeSlotVerdict classifies a provider's load from the threshold constants:
 // too high if any queue signal fires (queue-wait p95 above 2 s, 429 rate at
 // or above 0.5%, or output tok/s below 80% of the plateau while queued);
 // otherwise too low below 90% slot utilization, good at or above it. An

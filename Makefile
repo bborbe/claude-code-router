@@ -35,6 +35,10 @@ test-frontend:
 check-frontend:
 	cd $(FRONTEND_DIR) && npm ci && npm audit --audit-level=high
 
+.PHONY: frontend-typecheck
+frontend-typecheck:
+	cd $(FRONTEND_DIR) && npm ci && npx tsc --noEmit
+
 .PHONY: run
 run: frontend
 	@go run -mod=mod . \
@@ -88,7 +92,7 @@ test:
 	go test -mod=mod -count=1 -p=$${GO_TEST_PARALLEL:-1} -cover $(TESTFLAGS_RACE) $(shell go list -mod=mod ./... | grep -v /vendor/)
 
 .PHONY: check
-check: lint vet vulncheck osv-scanner trivy
+check: lint vet vulncheck osv-scanner trivy frontend-typecheck
 
 .PHONY: lint
 lint:
