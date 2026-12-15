@@ -507,7 +507,7 @@ func CreateRouterFromConfig(
 		cfg.Aliases,
 		modelPools,
 		providerAliases,
-		liblog.DefaultSamplerFactory.Sampler(),
+		handler.NewRequestLogSampler(),
 		metrics,
 		o.currentDateTime,
 	)

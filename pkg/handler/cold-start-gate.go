@@ -166,7 +166,10 @@ func NewColdStartGateWithBackpressure(
 		seen:           make(map[string]stdtime.Time),
 		notify:         make(chan struct{}),
 		queue:          make(chan struct{}, coldGateQueueCapacity),
-		logSampler:     liblog.NewSampleTime(stdtime.Second),
+		logSampler: liblog.SamplerList{
+			liblog.NewSampleTime(stdtime.Second),
+			liblog.NewSamplerGlogLevel(3),
+		},
 		rateTokens:     coldGateRateTokenCap,
 		rateLastRefill: now().Time(),
 	}
