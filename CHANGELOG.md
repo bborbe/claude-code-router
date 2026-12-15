@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.64.0
 
 - feat: add provider-level `aliases:` and `ignoreGlobalAliases` — the provider is selected first (key pin, else global alias + model globs), then the chosen provider's effective alias map (global merged with the provider's own aliases, provider wins on the same key; or the provider's aliases alone with `ignoreGlobalAliases: true`) rewrites the forwarded model name; provider alias targets need not match any `models:` glob
 
