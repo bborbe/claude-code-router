@@ -110,8 +110,10 @@ type ModelRoute struct {
 // sampled at V(4).
 //
 // At V(2), alias resolution and route match get their own `[alias]` /
-// `[route]` detail lines (independent of the sampler — V(2) detail is
-// already operator-opt-in, additional gating buys nothing).
+// `[route]` detail lines, gated by the same per-request sampler decision as
+// the `[req]` line: V(2) is the production default (Go Logging Guide), so
+// the per-request detail lines are sampled (at most once per 10s) and
+// become unconditional at V(4).
 //
 // match route → dispatch → observe metrics → emit logs. Each step's
 // branching is local and reads sequentially; extracting any of it into a
@@ -245,6 +247,10 @@ func newModelRouter(
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := currentDateTime.Now().Time()
+		// sampled is consulted once per request and shared by the V(2)
+		// detail lines and the 200 [req] line, so a sampled request logs
+		// a coherent route trace and an unsampled 200 logs nothing.
+		sampled := sampler.IsSample()
 		glog.V(4).Infof("[inbound.start] %s %s", r.Method, r.URL.Path)
 		rec := &statusRecorder{ResponseWriter: w}
 		ur := newUsageRecorder(rec)
@@ -341,8 +347,10 @@ func newModelRouter(
 						break
 					}
 				}
-				glog.V(2).
-					Infof("[route] model=%s -> provider=%s model=%s", origModel, member.Provider, member.Model)
+				if sampled {
+					glog.V(2).
+						Infof("[route] model=%s -> provider=%s model=%s", origModel, member.Provider, member.Model)
+				}
 				matchedByPool = true
 			}
 		}
@@ -375,7 +383,9 @@ func newModelRouter(
 						providerName = route.ProviderName
 						target = route.Handler
 						requiresLeadingSystem = route.RequiresLeadingSystem
-						glog.V(2).Infof("[route] key matched provider=%s", providerName)
+						if sampled {
+							glog.V(2).Infof("[route] key matched provider=%s", providerName)
+						}
 						matchedByKey = true
 						break
 					}
@@ -398,15 +408,17 @@ func newModelRouter(
 				providerName = route.ProviderName
 				target = route.Handler
 				requiresLeadingSystem = route.RequiresLeadingSystem
-				glog.V(2).
-					Infof("[route] model=%q matched %q -> provider=%s", selectionModel, route.Pattern, providerName)
-				if closedProvider != "" && closedProvider != providerName {
+				if sampled {
 					glog.V(2).
-						Infof("[route] provider=%s window=closed -> %s", closedProvider, providerName)
+						Infof("[route] model=%q matched %q -> provider=%s", selectionModel, route.Pattern, providerName)
+					if closedProvider != "" && closedProvider != providerName {
+						glog.V(2).
+							Infof("[route] provider=%s window=closed -> %s", closedProvider, providerName)
+					}
 				}
 				break
 			}
-			if sameHandler(target, defaultHandler) && closedProvider != "" {
+			if sameHandler(target, defaultHandler) && closedProvider != "" && sampled {
 				if closedProvider != defaultProviderName {
 					glog.V(2).
 						Infof("[route] provider=%s window=closed -> %s", closedProvider, defaultProviderName)
@@ -437,7 +449,9 @@ func newModelRouter(
 					)
 					return
 				}
-				glog.V(2).Infof("[alias] %s -> %s", model, resolved)
+				if sampled {
+					glog.V(2).Infof("[alias] %s -> %s", model, resolved)
+				}
 				metrics.ObserveAliasResolution(origModel, resolved)
 				body = rewritten
 				r.Body = io.NopCloser(bytes.NewReader(body))
@@ -471,7 +485,9 @@ func newModelRouter(
 				)
 				return
 			}
-			glog.V(2).Infof("[1m-strip] %s -> %s", model, cleaned)
+			if sampled {
+				glog.V(2).Infof("[1m-strip] %s -> %s", model, cleaned)
+			}
 			body = rewritten
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
@@ -490,7 +506,9 @@ func newModelRouter(
 			case lerr != nil:
 				glog.Warningf("[system-lift] skipped model=%s: %v", model, lerr)
 			case moved > 0:
-				glog.V(2).Infof("[system-lift] model=%s moved=%d", model, moved)
+				if sampled {
+					glog.V(2).Infof("[system-lift] model=%s moved=%d", model, moved)
+				}
 				body = lifted
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				r.ContentLength = int64(len(body))
@@ -565,10 +583,10 @@ func newModelRouter(
 		}
 
 		// Always log non-200 (errors are signal); sample 200s to keep the
-		// steady-state log readable. sampler.IsSample() is non-pure (time-
-		// based sampler advances its window) — only consult it on the 200
-		// path so the 10s window is paced by real success density.
-		if status == http.StatusOK && !sampler.IsSample() {
+		// steady-state log readable. `sampled` was consulted once at the top
+		// of the request and is shared with the V(2) detail lines, so one
+		// sampled request emits its route detail and [req] line together.
+		if status == http.StatusOK && !sampled {
 			return
 		}
 		// Non-2xx: the upstream's own response body is the only record of WHY

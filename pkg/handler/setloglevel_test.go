@@ -85,9 +85,9 @@ var _ = Describe("SetLoglevelHandler", func() {
 		Expect(flag.Lookup("v").Value.String()).To(Equal("4"))
 
 		// Wait past the revert deadline; the setter's goroutine flips
-		// `-v` back to SetLoglevelDefault (1).
+		// `-v` back to SetLoglevelDefault (2).
 		Eventually(func() string {
 			return flag.Lookup("v").Value.String()
-		}, 2*time.Second, 50*time.Millisecond).Should(Equal("1"))
+		}, 2*time.Second, 50*time.Millisecond).Should(Equal("2"))
 	})
 })

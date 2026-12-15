@@ -57,7 +57,11 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 				{
 					Pattern:      "deepseek-*",
 					ProviderName: "seibert-pool",
-					Handler:      handler.NewUpstreamPoolHandler(context.Background(), members),
+					Handler: handler.NewUpstreamPoolHandlerWithSampler(
+						context.Background(),
+						members,
+						alwaysSample,
+					),
 				},
 			}
 		}
@@ -221,7 +225,7 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 			func() {
 				a := labelHandler("a")
 				b := labelHandler("b")
-				upstream := handler.NewUpstreamPoolHandler(
+				upstream := handler.NewUpstreamPoolHandlerWithSampler(
 					context.Background(),
 					[]handler.UpstreamMember{
 						{
@@ -237,6 +241,7 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 							InFlight: func() int { return 0 },
 						},
 					},
+					alwaysSample,
 				)
 				pool := handler.NewModelPool(context.Background(), []handler.ModelPoolMember{
 					{

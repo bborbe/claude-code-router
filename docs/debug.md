@@ -6,13 +6,13 @@ The router exposes a layered debug ladder. Start at the cheapest tier (log line 
 
 | Tier | Command | What you see | Where | Cost |
 |------|---------|--------------|-------|------|
-| V(1) default | — (always on) | `[req]` per-request line: method, path, model, provider (with upstream pool member index — `provider=<name>/<index>`, or `/-` when a provider-level gate refused the request before any member was selected), status, latency; a 429 also carries `reason=<queue_timeout\|host_queue_timeout\|throttle\|cold_start\|circuit_open\|upstream>` | `~/Library/Logs/claude-code-router/router.log` | negligible |
-| V(2) | `curl http://127.0.0.1:8788/setloglevel/2` | `[alias]` alias resolution + `[route]` provider match detail | `~/Library/Logs/claude-code-router/router.log` | low |
+| V(1)/V(2) default | — (always on) | sampled `[req]` per-request line: method, path, model, provider (with upstream pool member index — `provider=<name>/<index>`, or `/-` when a provider-level gate refused the request before any member was selected), status, latency; a 429 also carries `reason=<queue_timeout\|host_queue_timeout\|throttle\|cold_start\|circuit_open\|upstream>`. Sampled at most once per 10s; unconditional at V(4) | `~/Library/Logs/claude-code-router/router.log` | negligible |
+| V(2) | — (default) | sampled `[alias]` alias resolution + `[route]` provider match and upstream-pool detail (at most once per 10s; unconditional at V(4)) | `~/Library/Logs/claude-code-router/router.log` | low |
 | V(3) | `curl http://127.0.0.1:8788/setloglevel/3` | `[upstream.headers]` — request headers sent to the provider (redacted: `Authorization`, `Cookie`, etc.) | `~/Library/Logs/claude-code-router/router.log` | low |
 | V(4) | `curl http://127.0.0.1:8788/setloglevel/4` | `[inbound.start]`, `[upstream.start]`/`[upstream.end]`, `[upstream.req.body]`/`[upstream.resp.body]` (4 KB samples, Bearer-redacted) | `~/Library/Logs/claude-code-router/router.log` | medium (body samples) |
 | trace | `curl -X POST http://127.0.0.1:8788/enabletrace` | full request + response JSON (method, path, all headers, full bodies) | `~/.claude-code-router/trace/<timestamp>-<request-id>.json` | high (one file per request) |
 
-All tiers auto-revert after 5 minutes (`SetLoglevelAutoRevert` / trace TTL). Turn either off early with `curl http://127.0.0.1:8788/setloglevel/1` or `curl -X POST http://127.0.0.1:8788/disabletrace`.
+All tiers auto-revert after 5 minutes (`SetLoglevelAutoRevert` / trace TTL) back to V(2). Turn either off early with `curl http://127.0.0.1:8788/setloglevel/2` or `curl -X POST http://127.0.0.1:8788/disabletrace`.
 
 ## Typical debugging session
 
@@ -40,7 +40,7 @@ jq . "$(ls -t ~/.claude-code-router/trace/*.json | head -1)"
 grep -REin 'Bearer |sk-' ~/.claude-code-router/trace/
 
 # 7. Turn both off (or wait 5 min for auto-revert)
-curl http://127.0.0.1:8788/setloglevel/1
+curl http://127.0.0.1:8788/setloglevel/2
 curl -X POST http://127.0.0.1:8788/disabletrace
 ```
 

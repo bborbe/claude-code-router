@@ -47,8 +47,7 @@ Create `~/Library/LaunchAgents/de.bborbe.claude-code-router.plist`:
         <string>-config-path</string>
         <string>/Users/YOUR_USER/.claude-code-router/config.yaml</string>
         <string>-logtostderr</string>
-        <string>-v</string>
-        <string>1</string>
+        <string>-v=2</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

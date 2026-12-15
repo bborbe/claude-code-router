@@ -16,10 +16,12 @@ import (
 )
 
 // SetLoglevelDefault is the verbosity we revert to after autoRevertAfter.
-// V(1) keeps the structured per-request line; the operator bumps to 2/3
-// for alias/route detail or to higher tiers for deep debug.
+// V(2) is the production visibility level (Go Logging Guide; go-skeleton's
+// NewLogLevelSetter(2, 5m)): the sampled per-request [req] line plus the
+// sampled [alias]/[route] detail lines. The operator bumps to 3 for
+// upstream headers or to 4 for trace (bodies, inbound/upstream timing).
 const (
-	SetLoglevelDefault    = 1
+	SetLoglevelDefault    = 2
 	SetLoglevelAutoRevert = 5 * time.Minute
 )
 
