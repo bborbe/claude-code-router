@@ -11,7 +11,6 @@ import (
 	"time"
 
 	libtime "github.com/bborbe/time"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 // HostLimiter is the one shared concurrency budget for an upstream host
@@ -78,7 +77,7 @@ func NewHostLimiter(
 func (h *HostLimiter) Wrap(
 	next http.Handler,
 	provider string,
-	queueWait *prometheus.HistogramVec,
+	queueWait QueueWaitObserver,
 ) http.Handler {
 	if h.sem == nil {
 		return &hostInFlightCounter{next: next, inFlight: &h.inFlight}

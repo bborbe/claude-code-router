@@ -7,6 +7,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - feat: add provider-level `aliases:` and `ignoreGlobalAliases` — the provider is selected first (key pin, else global alias + model globs), then the chosen provider's effective alias map (global merged with the provider's own aliases, provider wins on the same key; or the provider's aliases alone with `ignoreGlobalAliases: true`) rewrites the forwarded model name; provider alias targets need not match any `models:` glob
+- feat: add a live slot-load page at `/slots` (embedded React UI polling `GET /api/slots` every 1.5 s) showing per provider dispatched/limit, queued, queue-wait p95, 5-minute 429 rate, output tok/s and the too-low/good/too-high verdict computed from the slot-load thresholds
 
 ## v0.62.2
 

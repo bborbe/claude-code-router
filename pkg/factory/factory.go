@@ -7,6 +7,7 @@ package factory
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
@@ -40,6 +41,17 @@ type routerOptions struct {
 	metricsRegisterer prometheus.Registerer
 	currentDateTime   libtime.CurrentDateTimeGetter
 	waiterDuration    libtime.WaiterDuration
+	frontendFS        fs.FS
+}
+
+// WithFrontendFS overrides the embedded frontend build the /slots page
+// handler serves. Defaults to nil, which answers 503 "frontend not built";
+// main passes the fs.Sub tree of the embedded frontend/dist, tests pass a
+// fstest.MapFS fixture.
+func WithFrontendFS(dist fs.FS) RouterOptionFunc {
+	return func(o *routerOptions) {
+		o.frontendFS = dist
+	}
 }
 
 // WithMetricsRegisterer overrides the Prometheus registerer used for
@@ -77,6 +89,19 @@ func WithWaiterDuration(waiter libtime.WaiterDuration) RouterOptionFunc {
 // + per-provider proxies, and returns a run.Func that starts the HTTP
 // listener with graceful shutdown on ctx cancel.
 func CreateServer(ctx context.Context, listen, configPath string) (librun.Func, error) {
+	return CreateServerWithFrontend(ctx, listen, configPath, nil)
+}
+
+// CreateServerWithFrontend is CreateServer with the embedded frontend build
+// the /slots page handler serves. main passes the fs.Sub tree of
+// frontendDist; the option is carried into every SIGHUP rebuild so the
+// reloaded handler tree serves the same page. A nil dist answers 503 on
+// /slots and leaves /api/slots unaffected.
+func CreateServerWithFrontend(
+	ctx context.Context,
+	listen, configPath string,
+	dist fs.FS,
+) (librun.Func, error) {
 	if os.Getenv("ROUTER_AUTH_KEY") != "" {
 		return nil, errors.New(
 			ctx,
@@ -87,7 +112,7 @@ func CreateServer(ctx context.Context, listen, configPath string) (librun.Func, 
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "load config")
 	}
-	router, err := CreateRouterFromConfig(ctx, cfg)
+	router, err := CreateRouterFromConfig(ctx, cfg, WithFrontendFS(dist))
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "build router")
 	}
@@ -105,7 +130,12 @@ func CreateServer(ctx context.Context, listen, configPath string) (librun.Func, 
 			// series. The per-reload registry is seeded with the standard Go + process
 			// collectors (NewReloadRegistry) so go_gc_* / process_* series stay
 			// exposed across reloads.
-			return CreateRouterFromConfig(ctx, cfg, WithMetricsRegisterer(NewReloadRegistry()))
+			return CreateRouterFromConfig(
+				ctx,
+				cfg,
+				WithMetricsRegisterer(NewReloadRegistry()),
+				WithFrontendFS(dist),
+			)
 		},
 	)
 	reloader.SeedConfig(cfg)
@@ -308,6 +338,22 @@ func CreateRouterFromConfig(
 	// building it earlier changes nothing for the Register call and the
 	// model router, both of which keep referencing metrics below.
 	metrics := handler.NewMetrics(cfg.Aliases, o.currentDateTime)
+	// The live slot-load view reads the same per-provider closures the
+	// exported dispatched/queued/limit gauges read, plus a rolling 5-minute
+	// window fed from the router's own observation points. The provider maps
+	// are populated in the loop below; the tracker reads them at snapshot
+	// time, so constructing it here is safe.
+	slotLoad := handler.NewSlotLoadTracker(
+		o.currentDateTime,
+		upInFlight,
+		upQueued,
+		upLimits,
+	)
+	metrics.SetSlotLoad(slotLoad)
+	// Queue waits are observed into both the Prometheus histogram and the
+	// tracker through one observer, so the live p95 and the exported
+	// ccrouter_queue_wait_seconds come from the same observations.
+	queueWait := handler.NewQueueWaitObserver(metrics.QueueWaitSeconds, slotLoad)
 
 	for _, name := range providerKeys(ctx, cfg) {
 		select {
@@ -329,7 +375,7 @@ func CreateRouterFromConfig(
 			cfg.UpstreamHostLimits,
 			o.currentDateTime,
 			o.waiterDuration,
-			metrics,
+			queueWait,
 			hostLimiters,
 		)
 		if err != nil {
@@ -484,7 +530,7 @@ func CreateRouterFromConfig(
 			gatherer = prometheus.NewRegistry()
 		}
 	}
-	mux := buildMux(modelRouter, gatherer, cfg.Trace, authKeys)
+	mux := buildMux(modelRouter, gatherer, cfg.Trace, authKeys, slotLoad, o.frontendFS)
 	return mux, nil
 }
 
@@ -506,7 +552,7 @@ func buildUpstreamMembers(
 	hostLimits map[string]pkg.HostLimit,
 	now libtime.CurrentDateTimeGetter,
 	waiter libtime.WaiterDuration,
-	metrics *handler.Metrics,
+	queueWait handler.QueueWaitObserver,
 	hostLimiters map[string]*handler.HostLimiter,
 ) ([]handler.UpstreamMember, []int, []func() int, []func() int, error) {
 	upstreams := prov.UpstreamList()
@@ -559,7 +605,7 @@ func buildUpstreamMembers(
 			resolveMaxConcurrentWait(up.MaxConcurrentWaitSeconds),
 			waiter,
 			now.Now,
-			metrics.QueueWaitSeconds,
+			queueWait,
 		)
 		// Captured from the UNWRAPPED member limiter, before the host cap is
 		// wrapped outside it (spec 019): least-loaded selection and the
@@ -574,7 +620,7 @@ func buildUpstreamMembers(
 			hostLimits,
 			pkg.UpstreamHostKey(upstream),
 			waiter,
-		).Wrap(memberHandler, name, metrics.QueueWaitSeconds)
+		).Wrap(memberHandler, name, queueWait)
 		caps = append(caps, up.MaxConcurrentRequests)
 		inflights = append(inflights, inFlight)
 		queueds = append(queueds, queued)
@@ -877,6 +923,8 @@ func buildMux(
 	metricsGatherer prometheus.Gatherer,
 	trace bool,
 	allowedKeys map[string]struct{},
+	slotLoad *handler.SlotLoadTracker,
+	frontendFS fs.FS,
 ) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", handler.NewHealthzHandler())
@@ -949,6 +997,15 @@ func buildMux(
 	// logger exists to surface. Path-only pattern (any method) wins over
 	// the "/" catch-all in the Go 1.22+ ServeMux.
 	mux.Handle("/api/hello", handler.NewHelloHandler())
+	// Live slot-load view: GET /api/slots is the in-process JSON snapshot,
+	// GET /slots is the embedded React page polling it every 1.5 s. The
+	// page's Vite build uses base "/slots/", so its hashed assets are served
+	// under the same subtree by the /slots/ pattern. Both are read-only and
+	// stay open like /metrics.
+	mux.Handle("GET /api/slots", handler.NewSlotLoadJSONHandler(slotLoad))
+	slotLoadPage := handler.NewSlotLoadPageHandler(frontendFS)
+	mux.Handle("GET /slots", slotLoadPage)
+	mux.Handle("GET /slots/", slotLoadPage)
 	// Catch-all 404 logger — registered at "/" matches any path not
 	// covered by a more specific pattern above. Logs at V(1) so unknown-
 	// path probes (`/foo/bar`, typos like `/messages` without /v1) show

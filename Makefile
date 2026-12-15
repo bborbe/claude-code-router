@@ -10,19 +10,48 @@ LDFLAGS := -X github.com/bborbe/claude-code-router/pkg.version=$(VERSION)
 .PHONY: default
 default: precommit
 
+# The React frontend (frontend/), built into frontend/dist and embedded with
+# go:embed. types first: tsc imports ./types, which tygo generates from pkg/api.
+FRONTEND_DIR ?= frontend
+
+.PHONY: frontend
+frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm run build
+
+.PHONY: types
+types:
+	go run github.com/gzuidhof/tygo@$(TYGO_VERSION) generate
+
+# Fails when frontend/src/types.ts is stale against the Go types tygo reads.
+.PHONY: check-types
+check-types: types
+	git diff --exit-code $(FRONTEND_DIR)/src/types.ts
+
+.PHONY: test-frontend
+test-frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm test
+
+.PHONY: check-frontend
+check-frontend:
+	cd $(FRONTEND_DIR) && npm ci && npm audit --audit-level=high
+
+.PHONY: frontend-typecheck
+frontend-typecheck:
+	cd $(FRONTEND_DIR) && npm ci && npx tsc --noEmit
+
 .PHONY: run
-run:
-	@go run -mod=mod main.go \
+run: frontend
+	@go run -mod=mod . \
 		-listen=127.0.0.1:8788 \
 		-logtostderr \
 		-v=2
 
 .PHONY: build-local
-build-local:
-	@go build -mod=mod -o bin/claude-code-router main.go
+build-local: frontend
+	@go build -mod=mod -o bin/claude-code-router .
 
 .PHONY: install
-install:
+install: frontend
 	@go install -mod=mod -ldflags "$(LDFLAGS)" .
 
 .PHONY: precommit
@@ -63,7 +92,7 @@ test:
 	go test -mod=mod -count=1 -p=$${GO_TEST_PARALLEL:-1} -cover $(TESTFLAGS_RACE) $(shell go list -mod=mod ./... | grep -v /vendor/)
 
 .PHONY: check
-check: lint vet vulncheck osv-scanner trivy
+check: lint vet vulncheck osv-scanner trivy frontend-typecheck
 
 .PHONY: lint
 lint:

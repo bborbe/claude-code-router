@@ -12,7 +12,6 @@ import (
 	"time"
 
 	libtime "github.com/bborbe/time"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 // limiter429Body is the Anthropic-shaped rate_limit_error envelope written
@@ -104,7 +103,7 @@ func NewConcurrencyLimiter(
 	maxConcurrentWait time.Duration,
 	waiter libtime.WaiterDuration,
 	now func() libtime.DateTime,
-	queueWait *prometheus.HistogramVec,
+	queueWait QueueWaitObserver,
 ) http.Handler {
 	if maxConcurrentRequests <= 0 {
 		return next
@@ -152,9 +151,10 @@ type concurrencyLimiter struct {
 	// now is the injected clock the queue-wait measurement reads; never nil
 	// (the constructor resolves realNow).
 	now func() libtime.DateTime
-	// queueWait is the ccrouter_queue_wait_seconds histogram, or nil when
-	// the caller wired no metrics.
-	queueWait *prometheus.HistogramVec
+	// queueWait is the ccrouter_queue_wait_seconds histogram (or a wrapper
+	// that also feeds the live slot-load tracker), or nil when the caller
+	// wired no metrics.
+	queueWait QueueWaitObserver
 	// waiters counts requests currently blocked waiting for a slot — those
 	// that found every slot held and have not yet acquired one. Incremented
 	// on entering the queued path and decremented on every exit from it, so
