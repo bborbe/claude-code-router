@@ -29,5 +29,20 @@ jobs:
             | sudo sh -s -- -b /usr/local/bin v0.76.2
           trivy --version
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache-dependency-path: frontend/package-lock.json
+
+      # The embedded frontend/dist is git-ignored except .gitkeep, so the Go
+      # build compiles either way; build the real frontend first so a type
+      # error fails CI rather than shipping a 503 /slots page.
+      - name: Build frontend
+        run: make frontend
+
       - name: Run precommit checks
         run: make precommit
+
+      - name: Frontend test
+        run: make test-frontend

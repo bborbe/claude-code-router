@@ -7,8 +7,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 
+	librun "github.com/bborbe/run"
 	"github.com/bborbe/service"
 
 	"github.com/bborbe/claude-code-router/pkg"
@@ -23,5 +25,14 @@ func main() {
 		}
 		return
 	}
-	os.Exit(service.MainCmd(context.Background(), pkg.NewApp(factory.CreateServer)))
+	dist, err := fs.Sub(frontendDist, "frontend/dist")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open embedded frontend dist: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(service.MainCmd(context.Background(), pkg.NewApp(
+		func(ctx context.Context, listen, configPath string) (librun.Func, error) {
+			return factory.CreateServerWithFrontend(ctx, listen, configPath, dist)
+		},
+	)))
 }

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: add a live slot-load page at `/slots` (embedded React UI polling `GET /api/slots` every 1.5 s) showing per provider dispatched/limit, queued, queue-wait p95, 5-minute 429 rate, output tok/s and the too-low/good/too-high verdict computed from the agreed thresholds
+
 ## v0.62.2
 
 - chore: update go module dependencies
