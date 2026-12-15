@@ -48,6 +48,9 @@ providers:
       - "<pattern>"
       - ...
     # allowedApiKeys: # optional; list of keys that route to THIS provider, overriding model-glob selection (see ## Routing by API key)
+    # aliases:            # optional; provider-level aliases merged over the top-level aliases: (provider wins on the same key; see ## Aliases)
+    #   "<model-name>": "<target>"
+    # ignoreGlobalAliases: true # optional; drop the top-level aliases: map for THIS provider — only this provider's aliases: apply
     # maxConcurrentRequests: 8   # optional; cap concurrent /v1/* requests to THIS provider (see ## Concurrency limit). Absent or 0 or negative = unlimited.
     # maxConcurrentWaitSeconds: 30 # optional; how long a queued request waits for a slot before HTTP 429 (default 30)
     # throttle429Threshold: 3   # optional; enable adaptive pacing: once the 60s-windowed count of upstream 429s reaches this, subsequent /v1/* requests to THIS provider are delayed before forwarding (see ## 429 delay gate). Absent or 0 or negative = disabled.
@@ -130,6 +133,27 @@ Then in any Claude Code session:
 - **Case-sensitive.** `aliases["Qwen"]` and `aliases["qwen"]` are distinct entries (same byte-exact match as provider glob keys).
 - **Optional.** Configs without an `aliases:` block route exactly as before. Backward-compatible.
 - **Log line.** On a hit, the router logs `[alias] qwen -> qwen3.6:35b-a3b-coding-nvfp4` at glog `V(2)` — visible in `~/Library/Logs/claude-code-router/router.log` when the router runs with `-v=2` or higher (raise the level with `curl http://127.0.0.1:8788/setloglevel/2`).
+
+### Provider aliases
+
+Each provider may declare its own `aliases:` map and an `ignoreGlobalAliases:` flag:
+
+```yaml
+aliases:                          # global, applies to every provider unless ignored
+  claude-opus-5-5: deepseek-v4-flash-max[1m]
+
+providers:
+  anthropic-apikey:
+    allowedApiKeys: ["<caller-key>"]
+    ignoreGlobalAliases: true     # global aliases dropped for this provider
+    aliases:                      # provider aliases: applied to this provider only
+      opus: claude-opus-5-5
+```
+
+- **Order.** The provider is selected first — by key pin (`allowedApiKeys`), else by the global-alias-resolved model name matched against `models:` globs (unchanged). The effective alias map then rewrites the request body's `model` field before forwarding.
+- **Merge precedence.** The effective map is the top-level `aliases:` merged with the chosen provider's `aliases:`, a provider entry overriding the global entry for the same key. Keys the provider does not override keep the global target.
+- **`ignoreGlobalAliases: true`** drops the top-level map for that provider entirely — only the provider's own `aliases:` apply. Use it on a key-pinned provider that must receive the real model names the global aliases rewrite away.
+- **Validation.** A provider alias key equal to a provider name is an **Error** at `config.Load` (`provider "<name>": alias key "<key>" collides with provider name`). Provider alias targets are **not** required to match any `models:` glob — no warning is emitted for them.
 
 ### Validation
 

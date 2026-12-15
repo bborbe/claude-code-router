@@ -493,12 +493,20 @@ func CreateRouterFromConfig(
 	if err := registerProviderInFlight(ctx, o.metricsRegisterer, upInFlight, upQueued, upLimits); err != nil {
 		return nil, err
 	}
-	modelRouter := handler.NewModelRouterWithPools(
+	providerAliases := make(map[string]handler.ProviderAliasConfig, len(cfg.Providers))
+	for name, prov := range cfg.Providers {
+		providerAliases[name] = handler.ProviderAliasConfig{
+			Aliases:             prov.Aliases,
+			IgnoreGlobalAliases: prov.IgnoreGlobalAliases,
+		}
+	}
+	modelRouter := handler.NewModelRouterWithProviderAliases(
 		routes,
 		cfg.Router.DefaultProvider,
 		defaultHandler,
 		cfg.Aliases,
 		modelPools,
+		providerAliases,
 		liblog.DefaultSamplerFactory.Sampler(),
 		metrics,
 		o.currentDateTime,
