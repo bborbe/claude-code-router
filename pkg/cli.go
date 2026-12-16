@@ -11,14 +11,15 @@ package pkg
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 
 	librun "github.com/bborbe/run"
 	"github.com/golang/glog"
 )
 
-// version is injected at build time via -ldflags by the Makefile
-// (-X github.com/bborbe/claude-code-router/pkg/cli.version=...).
+// version is injected at build time via -ldflags by the Makefile and
+// GoReleaser (-X github.com/bborbe/claude-code-router/pkg.version=...).
 var version = "dev"
 
 // ServerFactory is the dep cli requires to start the HTTP listener.
@@ -32,6 +33,7 @@ type ServerFactory func(ctx context.Context, listen, configPath string) (librun.
 type App struct {
 	Listen     string `arg:"listen"      default:"127.0.0.1:8788" env:"LISTEN"      required:"true"  usage:"address to listen to"`
 	ConfigPath string `arg:"config-path" default:""               env:"CONFIG_PATH" required:"false" usage:"path to claude-code-router YAML config (default: XDG ~/.config/claude-code-router/config.yaml, falls back to legacy ~/.claude-code-router/config.yaml if that's the only one present)"`
+	Version    bool   `arg:"version"     default:"false"                            required:"false" usage:"print the version and exit"`
 
 	serverFactory ServerFactory
 }
@@ -53,6 +55,10 @@ func resolveConfigPath(explicit string) string {
 
 // Run is invoked by service.MainCmd after argument parsing.
 func (a *App) Run(ctx context.Context) error {
+	if a.Version {
+		fmt.Println(version)
+		return nil
+	}
 	configPath := resolveConfigPath(a.ConfigPath)
 	glog.V(1).Infof(
 		"starting claude-code-router version=%s listen=%s config=%s",

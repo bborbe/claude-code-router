@@ -1,0 +1,73 @@
+version: 2
+
+project_name: claude-code-router
+
+# assets.go embeds frontend/dist WITH `all:`, and .gitignore tracks only
+# frontend/dist/.gitkeep, so a clean checkout has nothing embeddable and the
+# build fails to compile. `types` runs first because tsc imports ./types, which
+# tygo generates from pkg/api.
+before:
+  hooks:
+    - make types frontend
+
+builds:
+  - id: claude-code-router
+    binary: claude-code-router
+    main: .
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/bborbe/claude-code-router/pkg.version={{ .Tag }}
+
+archives:
+  - id: claude-code-router
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  github:
+    owner: bborbe
+    name: claude-code-router
+
+  # `mode` governs the release NOTES only — it has nothing to do with artifacts.
+  # This workflow is triggered by `release: published`, so the Release already
+  # exists with notes taken from CHANGELOG.md by the promotion step. Keep them;
+  # `append` stacks goreleaser's generated commit list underneath on every run.
+  mode: keep-existing
+
+  # Retry safety. Assets upload before the cask step, so a run that fails at the
+  # cask leaves them behind and the next attempt dies with
+  # `422 Validation Failed [Code:already_exists]` until they are deleted by hand.
+  # This makes goreleaser delete and re-upload on 422. THIS is the artifact-level
+  # setting; `mode` is not.
+  replace_existing_artifacts: true
+
+homebrew_casks:
+  - name: claude-code-router
+    description: "Local HTTP router for Claude Code — forwards /v1/* to LLM providers by model"
+    homepage: "https://github.com/bborbe/claude-code-router"
+    repository:
+      owner: bborbe
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: goreleaser-bot
+      email: goreleaser@benjamin-borbe.de
+    # The binary is unsigned; strip the download quarantine so it runs without a
+    # Gatekeeper "unidentified developer" prompt on first use.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/claude-code-router"], must_succeed: false
+          end
