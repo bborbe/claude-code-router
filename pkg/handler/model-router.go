@@ -109,11 +109,13 @@ type ModelRoute struct {
 // 200s never emit it: their bodies are large, streaming, and already
 // sampled at V(4).
 //
-// At V(2), alias resolution and route match get their own `[alias]` /
-// `[route]` detail lines, gated by the same per-request sampler decision as
-// the `[req]` line: V(2) is the production default (Go Logging Guide), so
-// the per-request detail lines are sampled (at most once per 10s) and
-// become unconditional at V(4)+.
+// At V(2), alias resolution and the window=closed fall-through get their own
+// `[alias]` / `[route]` detail lines, gated by the same per-request sampler
+// decision as the `[req]` line: V(2) is the production default (Go Logging
+// Guide), so the per-request detail lines are sampled (at most once per 10s)
+// and become unconditional at V(4)+. The per-request route-match lines
+// (`[route] key matched`, `[route] model=... matched ...`) are V(3), silent
+// at the default V(2); the `[req]` line already names the chosen provider.
 //
 // match route → dispatch → observe metrics → emit logs. Each step's
 // branching is local and reads sequentially; extracting any of it into a
@@ -384,7 +386,7 @@ func newModelRouter(
 						target = route.Handler
 						requiresLeadingSystem = route.RequiresLeadingSystem
 						if sampled {
-							glog.V(2).Infof("[route] key matched provider=%s", providerName)
+							glog.V(3).Infof("[route] key matched provider=%s", providerName)
 						}
 						matchedByKey = true
 						break
@@ -409,7 +411,7 @@ func newModelRouter(
 				target = route.Handler
 				requiresLeadingSystem = route.RequiresLeadingSystem
 				if sampled {
-					glog.V(2).
+					glog.V(3).
 						Infof("[route] model=%q matched %q -> provider=%s", selectionModel, route.Pattern, providerName)
 					if closedProvider != "" && closedProvider != providerName {
 						glog.V(2).

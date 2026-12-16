@@ -441,7 +441,7 @@ var _ = Describe("ModelPool resolution", func() {
 		}
 		mux := buildPoolMux(pools)
 		_ = flag.Set("logtostderr", "true")
-		_ = flag.Set("v", "2")
+		_ = flag.Set("v", "3")
 		out := captureStderr(func() {
 			mux.ServeHTTP(rec, post(`{"model":"claude-opus-4-7"}`))
 		})
