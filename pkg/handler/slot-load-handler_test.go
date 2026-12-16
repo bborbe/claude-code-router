@@ -54,9 +54,9 @@ var _ = Describe("SlotLoadPageHandler", func() {
 		"assets/app-1.js": &fstest.MapFile{Data: []byte(`console.log("slots")`)},
 	}
 
-	It("serves index.html at /slots and /slots/", func() {
+	It("serves index.html at / and /index.html", func() {
 		h := handler.NewSlotLoadPageHandler(dist)
-		for _, path := range []string{"/slots", "/slots/", "/slots/index.html"} {
+		for _, path := range []string{"/", "/index.html"} {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 
@@ -70,19 +70,19 @@ var _ = Describe("SlotLoadPageHandler", func() {
 		h := handler.NewSlotLoadPageHandler(dist)
 
 		asset := httptest.NewRecorder()
-		h.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/slots/assets/app-1.js", nil))
+		h.ServeHTTP(asset, httptest.NewRequest(http.MethodGet, "/assets/app-1.js", nil))
 		Expect(asset.Code).To(Equal(http.StatusOK))
 		Expect(asset.Body.String()).To(ContainSubstring("console.log"))
 
 		missing := httptest.NewRecorder()
-		h.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/slots/assets/nope.js", nil))
+		h.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/assets/nope.js", nil))
 		Expect(missing.Code).To(Equal(http.StatusNotFound))
 	})
 
 	It("answers 503 when the frontend was not built", func() {
 		h := handler.NewSlotLoadPageHandler(fstest.MapFS{})
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slots", nil))
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 		Expect(rec.Code).To(Equal(http.StatusServiceUnavailable))
 	})
 })

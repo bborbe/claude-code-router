@@ -12,21 +12,17 @@ import (
 	"time"
 )
 
-// slotLoadPagePrefix is the URL prefix the page is mounted under. The Vite
-// build sets base: "/slots/", so its index.html references its hashed assets
-// under the same prefix.
-const slotLoadPagePrefix = "/slots"
-
 // NewSlotLoadPageHandler serves the embedded React frontend (frontend/dist,
-// carried by the root assets.go) at GET /slots. The client polls /api/slots
-// every 1.5 s and renders one row per provider.
+// carried by the root assets.go) at the router root. The client polls
+// /api/slots every 1.5 s and renders one row per provider.
 //
-// dist is the frontend/dist sub-tree, opened by main with fs.Sub. `/slots`
-// (and `/slots/` and `/slots/index.html`) serve the document; a path under
-// `/slots/` naming a real file is served as an immutable, content-hashed
-// asset; any other path is a 404. There are no client-side routes, so a
-// missing asset is a 404 rather than an HTML 200. A missing index.html — a
-// binary built without `make frontend` — is a 503 rather than an empty 200.
+// dist is the frontend/dist sub-tree, opened by main with fs.Sub. `/` (and
+// `/index.html`) serve the document; a path naming a real file (the Vite
+// build's content-hashed assets under /assets/) is served as an immutable,
+// content-hashed asset; any other path is a 404. There are no client-side
+// routes, so a missing asset is a 404 rather than an HTML 200. A missing
+// index.html — a binary built without `make frontend` — is a 503 rather
+// than an empty 200.
 //
 // Assets are read with fs.ReadFile + http.ServeContent rather than
 // http.FileServer(http.FS(dist)): FileServer maps req.URL.Path into the FS
@@ -39,8 +35,7 @@ func NewSlotLoadPageHandler(dist fs.FS) http.Handler {
 			http.Error(resp, "frontend not built", http.StatusServiceUnavailable)
 			return
 		}
-		path := strings.TrimPrefix(req.URL.Path, slotLoadPagePrefix)
-		path = strings.TrimPrefix(path, "/")
+		path := strings.TrimPrefix(req.URL.Path, "/")
 		if path == "" || path == "index.html" {
 			index, err := fs.ReadFile(dist, "index.html")
 			if err != nil {

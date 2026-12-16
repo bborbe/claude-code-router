@@ -11,7 +11,7 @@ import "embed"
 // `_`, so the embedded tree matches what `make frontend` produced byte for
 // byte. frontend/dist is git-ignored except for `.gitkeep`, which keeps the
 // directory present so this directive compiles on a fresh clone; a missing
-// build is reported by the /slots page handler as 503 rather than failing
+// build is reported by the root page handler as 503 rather than failing
 // the build.
 //
 // `go run main.go` compiles this one file alone and fails with
