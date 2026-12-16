@@ -44,7 +44,7 @@ type routerOptions struct {
 	frontendFS        fs.FS
 }
 
-// WithFrontendFS overrides the embedded frontend build the /slots page
+// WithFrontendFS overrides the embedded frontend build the root page
 // handler serves. Defaults to nil, which answers 503 "frontend not built";
 // main passes the fs.Sub tree of the embedded frontend/dist, tests pass a
 // fstest.MapFS fixture.
@@ -93,10 +93,10 @@ func CreateServer(ctx context.Context, listen, configPath string) (librun.Func, 
 }
 
 // CreateServerWithFrontend is CreateServer with the embedded frontend build
-// the /slots page handler serves. main passes the fs.Sub tree of
+// the root page handler serves. main passes the fs.Sub tree of
 // frontendDist; the option is carried into every SIGHUP rebuild so the
-// reloaded handler tree serves the same page. A nil dist answers 503 on
-// /slots and leaves /api/slots unaffected.
+// reloaded handler tree serves the same page. A nil dist answers 503 on /
+// and leaves /api/slots unaffected.
 func CreateServerWithFrontend(
 	ctx context.Context,
 	listen, configPath string,
@@ -907,8 +907,9 @@ func registerPprof(mux *http.ServeMux) {
 // buildMux wires the operator-local admin handlers and the model router
 // into a ServeMux. Admin endpoints are: /healthz, /readiness, /metrics,
 // /setloglevel/, /enabletrace, /disabletrace, /gc, the loopback-only
-// /debug/pprof/ profiling endpoints, HEAD /{$}, /api/hello, and the
-// catch-all 404 logger. The model router is wrapped, deepest first,
+// /debug/pprof/ profiling endpoints, HEAD /{$}, GET /{$} (the slot-load
+// dashboard), /assets/, /api/hello, and the catch-all 404 logger. The model
+// router is wrapped, deepest first,
 // in the session middleware (strips x-session-id outbound and carries it on
 // the context for the upstream pool handler to pin on), then the auth
 // middleware when allowedKeys is non-empty, then the trace middleware when
@@ -987,8 +988,9 @@ func buildMux(
 	// HEAD / -> 200: Claude Code probes the base URL for liveness before
 	// dispatching its first /v1/messages on a fresh connection. Without
 	// this the probe hits the catch-all and logs `[404] HEAD /` ahead of
-	// every real request. The method-qualified pattern wins over "/" in
-	// the Go 1.22+ ServeMux for HEAD requests to the root.
+	// every real request. The method-qualified pattern is more specific
+	// than GET /{$} in the Go 1.22+ ServeMux for HEAD requests to the root,
+	// so the probe answers 200 without reading the page.
 	mux.Handle("HEAD /{$}", handler.NewRootLivenessHandler())
 	// /api/hello -> 200: Claude Code HEAD-probes this path as a
 	// connectivity check. Without this handler every probe (roughly one
@@ -998,14 +1000,18 @@ func buildMux(
 	// the "/" catch-all in the Go 1.22+ ServeMux.
 	mux.Handle("/api/hello", handler.NewHelloHandler())
 	// Live slot-load view: GET /api/slots is the in-process JSON snapshot,
-	// GET /slots is the embedded React page polling it every 1.5 s. The
-	// page's Vite build uses base "/slots/", so its hashed assets are served
-	// under the same subtree by the /slots/ pattern. Both are read-only and
-	// stay open like /metrics.
+	// GET / is the embedded React page polling it every 1.5 s. The page's
+	// Vite build uses base "/", so its hashed assets are served under
+	// /assets/ — the same subtree the page handler serves. GET /slots is
+	// the page's old home; it redirects to /. All read-only, open like
+	// /metrics.
 	mux.Handle("GET /api/slots", handler.NewSlotLoadJSONHandler(slotLoad))
 	slotLoadPage := handler.NewSlotLoadPageHandler(frontendFS)
-	mux.Handle("GET /slots", slotLoadPage)
-	mux.Handle("GET /slots/", slotLoadPage)
+	mux.Handle("GET /{$}", slotLoadPage)
+	mux.Handle("GET /index.html", slotLoadPage)
+	mux.Handle("GET /assets/", slotLoadPage)
+	mux.Handle("GET /slots", http.RedirectHandler("/", http.StatusMovedPermanently))
+	mux.Handle("GET /slots/{$}", http.RedirectHandler("/", http.StatusMovedPermanently))
 	// Catch-all 404 logger — registered at "/" matches any path not
 	// covered by a more specific pattern above. Logs at V(1) so unknown-
 	// path probes (`/foo/bar`, typos like `/messages` without /v1) show

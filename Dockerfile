@@ -2,7 +2,7 @@
 ARG DOCKER_REGISTRY=docker.io
 # The React frontend is built here and copied into the Go build tree before
 # `go build`, so the embedded frontend/dist carries the real build rather
-# than the .gitkeep placeholder (which serves 503 on /slots).
+# than the .gitkeep placeholder (which serves 503 on /).
 FROM ${DOCKER_REGISTRY}/node:22-alpine AS frontend
 COPY frontend /frontend
 WORKDIR /frontend

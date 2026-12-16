@@ -24,9 +24,10 @@ import (
 
 // The handler specs prove the tracker and its handlers in isolation; these
 // specs drive the real CreateRouterFromConfig tree to pin the wiring: that
-// GET /api/slots and GET /slots are mounted, that the snapshot reads the
-// same member limiters as the exported gauges, and that requests through
-// the router feed the rolling window.
+// GET /api/slots, GET / (the dashboard) and /assets/ are mounted, that
+// /slots redirects to /, that HEAD / stays a 200 liveness probe, that the
+// snapshot reads the same member limiters as the exported gauges, and that
+// requests through the router feed the rolling window.
 var _ = Describe("CreateRouterFromConfig slot load wiring", func() {
 	newMessagesRequest := func(model string) *http.Request {
 		body := fmt.Sprintf(
@@ -57,7 +58,7 @@ var _ = Describe("CreateRouterFromConfig slot load wiring", func() {
 		return snapshot
 	}
 
-	It("serves /api/slots and /slots and reflects a live request", func() {
+	It("serves /api/slots and the dashboard at / and reflects a live request", func() {
 		srv := newBlockingUpstream()
 		defer srv.close()
 
@@ -77,7 +78,8 @@ var _ = Describe("CreateRouterFromConfig slot load wiring", func() {
 			cfg,
 			factory.WithMetricsRegisterer(prometheus.NewRegistry()),
 			factory.WithFrontendFS(fstest.MapFS{
-				"index.html": &fstest.MapFile{Data: []byte(`<div id="root"></div>`)},
+				"index.html":      &fstest.MapFile{Data: []byte(`<div id="root"></div>`)},
+				"assets/app-1.js": &fstest.MapFile{Data: []byte(`console.log("slots")`)},
 			}),
 		)
 		Expect(err).NotTo(HaveOccurred())
@@ -90,12 +92,31 @@ var _ = Describe("CreateRouterFromConfig slot load wiring", func() {
 		Expect(snapshot.Providers[0].Limit).NotTo(BeNil())
 		Expect(*snapshot.Providers[0].Limit).To(Equal(1.0))
 
-		// The page is served from the injected frontend FS.
+		// The page is served at the router root from the injected frontend FS.
 		pageRec := httptest.NewRecorder()
-		router.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/slots", nil))
+		router.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/", nil))
 		Expect(pageRec.Code).To(Equal(http.StatusOK))
 		Expect(pageRec.Header().Get("Content-Type")).To(Equal("text/html; charset=utf-8"))
 		Expect(pageRec.Body.String()).To(ContainSubstring(`<div id="root">`))
+
+		// The Vite build's hashed assets are served under /assets/.
+		assetRec := httptest.NewRecorder()
+		router.ServeHTTP(assetRec, httptest.NewRequest(http.MethodGet, "/assets/app-1.js", nil))
+		Expect(assetRec.Code).To(Equal(http.StatusOK))
+		Expect(assetRec.Body.String()).To(ContainSubstring("console.log"))
+
+		// The old /slots path redirects to the root; HEAD / stays the 200
+		// liveness probe Claude Code sends before its first request.
+		for _, path := range []string{"/slots", "/slots/"} {
+			redirectRec := httptest.NewRecorder()
+			router.ServeHTTP(redirectRec, httptest.NewRequest(http.MethodGet, path, nil))
+			Expect(redirectRec.Code).To(Equal(http.StatusMovedPermanently))
+			Expect(redirectRec.Header().Get("Location")).To(Equal("/"))
+		}
+		headRec := httptest.NewRecorder()
+		router.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, "/", nil))
+		Expect(headRec.Code).To(Equal(http.StatusOK))
+		Expect(headRec.Body.Len()).To(Equal(0))
 
 		// One request holds the only slot.
 		done := serveAsync(router, newMessagesRequest("m1"))

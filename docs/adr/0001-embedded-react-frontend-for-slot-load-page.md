@@ -1,11 +1,11 @@
 # ADR-0001: Embedded React frontend for the slot-load page
 
-**Status**: Accepted
+**Status**: Accepted (amended 2026-12-16: the page moved from `GET /slots` to `GET /`, Vite base `/`, assets under `/assets/`; `/slots` redirects to `/`)
 **Date**: 2026-12-15
 
 ## Context
 
-The router needs a live per-provider slot-load page (`GET /slots`) reading
+The router needs a live per-provider slot-load page (`GET /`, formerly `/slots`) reading
 in-process state (`GET /api/slots`) so operators see load within seconds
 instead of waiting for the 15-60 s Prometheus scrape/push lag. The repo had
 no frontend or build pipeline for one before this change.
@@ -33,7 +33,7 @@ follow-ups). The house stack already solves embedding, type generation and
 build wiring in two sibling repos; copying it keeps the router consistent
 with them and avoids a hand-rolled static HTML page that would need a
 rewrite when the page grows. Embedding keeps the single-binary deploy
-unchanged; a missing build is reported as 503 on `/slots` rather than
+unchanged; a missing build is reported as 503 on `/` rather than
 failing the Go build.
 
 ## Considered Options
@@ -62,7 +62,7 @@ is the documented standard for a Go service with a UI.
 **Cons**:
 - Adds a Node build stage to the Dockerfile and CI.
 - `frontend/dist` is git-ignored except `.gitkeep`; a Go build without
-  `make frontend` serves 503 on `/slots`.
+  `make frontend` serves 503 on `/`.
 
 **Why Chosen**: Follows the documented web-UI stack and sibling repos while
 keeping the single-binary deploy intact.
