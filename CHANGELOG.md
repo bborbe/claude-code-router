@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- fix: move the per-request `[route]` detail lines from glog V(2) to V(3) so the production-default V(2) log carries no per-request route lines — `[route] session=<id> upstream=<url>` (upstream pool, incl. the reselect line), `[route] key matched provider=<name>` and `[route] model="<m>" matched "<glob>" -> provider=<name>` now log at V(3) (sampled at most once per 10s; every line at V(4)+), while the always-on `[req]` line already names the chosen provider (`provider=<name>/<index>`); `[alias]`, `[route] model=<pool> -> ...`, `[route] provider=... window=closed` and `[1m-strip]` stay at V(2)
+
 ## v0.66.0
 
 - feat: serve the slot-load dashboard at the router root (`GET /`, Vite base `/`, hashed assets under `/assets/`); the old `GET /slots` redirects to `/`

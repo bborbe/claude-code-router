@@ -265,7 +265,7 @@ var _ = Describe("CreateRouterFromConfig upstream pool wiring", func() {
 				Should(BeNumerically("==", 1), "sessioned request must pin to A and saturate it")
 			Expect(atomic.LoadInt32(&b.inFlight)).To(BeNumerically("==", 0))
 
-			// Capture the [route] log line at V(2) so the keyless dispatch's
+			// Capture the [route] log line at V(3) so the keyless dispatch's
 			// chosen upstream is provable. Save and restore the process-global
 			// glog flags.
 			oldV := flag.Lookup("v").Value.String()
@@ -274,7 +274,7 @@ var _ = Describe("CreateRouterFromConfig upstream pool wiring", func() {
 				Expect(flag.Set("v", oldV)).To(Succeed())
 				Expect(flag.Set("logtostderr", oldLogToStderr)).To(Succeed())
 			}()
-			Expect(flag.Set("v", "2")).To(Succeed())
+			Expect(flag.Set("v", "3")).To(Succeed())
 			Expect(flag.Set("logtostderr", "true")).To(Succeed())
 
 			// Fire the keyless request in the background and hold the stderr

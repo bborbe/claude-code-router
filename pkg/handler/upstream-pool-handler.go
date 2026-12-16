@@ -90,9 +90,10 @@ var realNow = func() libtime.DateTime { return libtime.DateTime(stdtime.Now()) }
 // and the least-loaded scan are computed over the eligible subset per
 // request, so a member whose window closes mid-session stops receiving
 // that session's requests immediately (spec 014 / 017). Each chosen
-// dispatch emits a [route] session=<id> upstream=<url> glog V(2) detail
-// line, gated by the handler's log sampler (at most once per 10s at V(2);
-// unconditional at V(4)+ — DefaultSamplerFactory).
+// dispatch emits a [route] session=<id> upstream=<url> glog V(3) detail
+// line, gated by the handler's log sampler (at most once per 10s at V(3);
+// unconditional at V(4)+ — DefaultSamplerFactory). Silent at the production
+// default V(2).
 //
 // In a pool with a time-windowed member, a request still queued for its
 // member's slot when the eligible set changes (the 18:00 switch) is handed
@@ -107,7 +108,7 @@ func NewUpstreamPoolHandler(ctx context.Context, members []UpstreamMember) http.
 }
 
 // NewUpstreamPoolHandlerWithSampler is NewUpstreamPoolHandler with an
-// explicit log sampler for the V(2) [route] detail lines.
+// explicit log sampler for the V(3) [route] detail lines.
 func NewUpstreamPoolHandlerWithSampler(
 	ctx context.Context,
 	members []UpstreamMember,
@@ -132,8 +133,8 @@ type upstreamPoolHandler struct {
 	// windowed is true when any member carries a window or a days set, i.e.
 	// the eligible set can change while a request is queued.
 	windowed bool
-	// sampler gates the V(2) [route] detail lines so the production-default
-	// verbosity does not log two lines per request.
+	// sampler gates the V(3) [route] detail lines (silent at the production
+	// default V(2)) so a bumped verbosity does not log two lines per request.
 	sampler liblog.Sampler
 	// rr is the keyless round-robin tie-break counter. It is the only
 	// mutable state in the handler; pinning itself is stateless.
@@ -163,8 +164,8 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			slot.selected = true
 		}
 		member := p.members[memberIndex]
-		if bool(glog.V(2)) && (p.sampler == nil || p.sampler.IsSample()) {
-			glog.V(2).Infof("[route] session=%s upstream=%s", sessionID, member.Upstream)
+		if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
+			glog.V(3).Infof("[route] session=%s upstream=%s", sessionID, member.Upstream)
 		}
 		if !p.windowed {
 			member.Handler.ServeHTTP(w, r)
@@ -179,8 +180,8 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if !signal.Bounced() {
 			return
 		}
-		if bool(glog.V(2)) && (p.sampler == nil || p.sampler.IsSample()) {
-			glog.V(2).Infof(
+		if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
+			glog.V(3).Infof(
 				"[route] session=%s upstream=%s eligible set changed while queued, selecting again",
 				sessionID,
 				member.Upstream,

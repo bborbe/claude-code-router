@@ -35,7 +35,7 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 
 	BeforeEach(func() {
 		_ = flag.Set("logtostderr", "true")
-		_ = flag.Set("v", "2")
+		_ = flag.Set("v", "3")
 		rec = httptest.NewRecorder()
 	})
 
@@ -45,7 +45,7 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 	Context("upstream pool member index in [req] line", func() {
 		BeforeEach(func() {
 			_ = flag.Set("logtostderr", "true")
-			_ = flag.Set("v", "2")
+			_ = flag.Set("v", "3")
 		})
 
 		// poolRoutes builds a ModelRoute whose handler is a REAL

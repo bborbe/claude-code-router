@@ -205,7 +205,7 @@ var _ = Describe("UpstreamPoolHandler", func() {
 				alwaysSample,
 			)
 			_ = flag.Set("logtostderr", "true")
-			_ = flag.Set("v", "2")
+			_ = flag.Set("v", "3")
 			out := captureStderr(func() {
 				for i := 0; i < 8; i++ {
 					rec := httptest.NewRecorder()
@@ -233,7 +233,7 @@ var _ = Describe("UpstreamPoolHandler", func() {
 			alwaysSample,
 		)
 		_ = flag.Set("logtostderr", "true")
-		_ = flag.Set("v", "2")
+		_ = flag.Set("v", "3")
 
 		rec := httptest.NewRecorder()
 		out := captureStderr(func() {
