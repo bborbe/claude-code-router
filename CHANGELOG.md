@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: add GoReleaser and Homebrew cask release — publishing a GitHub Release attaches darwin/linux archives and pushes `Casks/claude-code-router.rb` to `bborbe/homebrew-tap` (`brew install bborbe/tap/claude-code-router`)
+- feat: add `-version` flag that prints the build version and exits
+
 ## v0.64.1
 
 - fix: default log level is now V(2) (`SetLoglevelDefault` 2, matching the Go Logging Guide and go-skeleton's `NewLogLevelSetter(2, 5m)`), and the per-request V(2) `[alias]`/`[route]` detail lines are gated by `log.DefaultSamplerFactory` (at most one line per 10s at V(2), every line at V(4)+), so the production-default log no longer floods with two route lines per request

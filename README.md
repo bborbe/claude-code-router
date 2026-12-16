@@ -9,7 +9,13 @@ Local HTTP router for Claude Code. Forwards `/v1/*` requests to one of several L
 
 ## Install
 
-1. Install the binary onto your `PATH`:
+1. Install the binary onto your `PATH` — Homebrew (recommended, macOS):
+
+   ```bash
+   brew install bborbe/tap/claude-code-router
+   ```
+
+   Or build from source (dev path):
 
    ```bash
    make install
