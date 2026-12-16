@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.65.0
 
 - feat: add GoReleaser and Homebrew cask release — publishing a GitHub Release attaches darwin/linux archives and pushes `Casks/claude-code-router.rb` to `bborbe/homebrew-tap` (`brew install bborbe/tap/claude-code-router`)
 - feat: add `-version` flag that prints the build version and exits
