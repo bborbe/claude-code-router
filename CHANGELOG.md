@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.66.0
 
 - feat: serve the slot-load dashboard at the router root (`GET /`, Vite base `/`, hashed assets under `/assets/`); the old `GET /slots` redirects to `/`
 
