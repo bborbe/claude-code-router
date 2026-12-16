@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.64.1
 
 - fix: default log level is now V(2) (`SetLoglevelDefault` 2, matching the Go Logging Guide and go-skeleton's `NewLogLevelSetter(2, 5m)`), and the per-request V(2) `[alias]`/`[route]` detail lines are gated by `log.DefaultSamplerFactory` (at most one line per 10s at V(2), every line at V(4)+), so the production-default log no longer floods with two route lines per request
 
