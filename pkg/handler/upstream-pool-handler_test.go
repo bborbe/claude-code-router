@@ -186,10 +186,24 @@ var _ = Describe("UpstreamPoolHandler", func() {
 	It(
 		"AC 3: idle keyless requests spread across members instead of stacking on the first",
 		func() {
-			pool = handler.NewUpstreamPoolHandler(context.Background(), []handler.UpstreamMember{
-				{Upstream: "https://a", Handler: a, Weight: 1, InFlight: func() int { return 0 }},
-				{Upstream: "https://b", Handler: b, Weight: 1, InFlight: func() int { return 0 }},
-			})
+			pool = handler.NewUpstreamPoolHandlerWithSampler(
+				context.Background(),
+				[]handler.UpstreamMember{
+					{
+						Upstream: "https://a",
+						Handler:  a,
+						Weight:   1,
+						InFlight: func() int { return 0 },
+					},
+					{
+						Upstream: "https://b",
+						Handler:  b,
+						Weight:   1,
+						InFlight: func() int { return 0 },
+					},
+				},
+				alwaysSample,
+			)
 			_ = flag.Set("logtostderr", "true")
 			_ = flag.Set("v", "2")
 			out := captureStderr(func() {
@@ -210,10 +224,14 @@ var _ = Describe("UpstreamPoolHandler", func() {
 	It("[route] session= log line names the chosen member for pinned and keyless requests", func() {
 		// sess-0 pins to member a under FNV-1a 64 mod 2; member a is loaded,
 		// so a keyless request deterministically goes to the idle member b.
-		pool = handler.NewUpstreamPoolHandler(context.Background(), []handler.UpstreamMember{
-			{Upstream: "https://a", Handler: a, Weight: 1, InFlight: func() int { return 1 }},
-			{Upstream: "https://b", Handler: b, Weight: 1, InFlight: func() int { return 0 }},
-		})
+		pool = handler.NewUpstreamPoolHandlerWithSampler(
+			context.Background(),
+			[]handler.UpstreamMember{
+				{Upstream: "https://a", Handler: a, Weight: 1, InFlight: func() int { return 1 }},
+				{Upstream: "https://b", Handler: b, Weight: 1, InFlight: func() int { return 0 }},
+			},
+			alwaysSample,
+		)
 		_ = flag.Set("logtostderr", "true")
 		_ = flag.Set("v", "2")
 

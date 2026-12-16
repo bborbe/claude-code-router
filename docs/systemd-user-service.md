@@ -39,7 +39,7 @@ After=default.target
 
 [Service]
 Type=simple
-ExecStart=%h/go/bin/claude-code-router -listen 127.0.0.1:8788 -config-path %h/.claude-code-router/config.yaml -logtostderr -v 1
+ExecStart=%h/go/bin/claude-code-router -listen 127.0.0.1:8788 -config-path %h/.claude-code-router/config.yaml -logtostderr -v=2
 Restart=on-failure
 RestartSec=5
 

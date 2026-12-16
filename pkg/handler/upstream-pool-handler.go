@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	stdtime "time"
 
+	liblog "github.com/bborbe/log"
 	libtime "github.com/bborbe/time"
 	"github.com/golang/glog"
 
@@ -90,25 +91,40 @@ var realNow = func() libtime.DateTime { return libtime.DateTime(stdtime.Now()) }
 // request, so a member whose window closes mid-session stops receiving
 // that session's requests immediately (spec 014 / 017). Each chosen
 // dispatch emits a [route] session=<id> upstream=<url> glog V(2) detail
-// line.
+// line, gated by the handler's log sampler (at most once per 10s at V(2);
+// unconditional at V(4)+ — DefaultSamplerFactory).
 //
 // In a pool with a time-windowed member, a request still queued for its
 // member's slot when the eligible set changes (the 18:00 switch) is handed
 // back and selected again over the new eligible set, instead of waiting for
 // a slot on a member whose window has closed.
 func NewUpstreamPoolHandler(ctx context.Context, members []UpstreamMember) http.Handler {
+	return NewUpstreamPoolHandlerWithSampler(
+		ctx,
+		members,
+		liblog.DefaultSamplerFactory.Sampler(),
+	)
+}
+
+// NewUpstreamPoolHandlerWithSampler is NewUpstreamPoolHandler with an
+// explicit log sampler for the V(2) [route] detail lines.
+func NewUpstreamPoolHandlerWithSampler(
+	ctx context.Context,
+	members []UpstreamMember,
+	sampler liblog.Sampler,
+) http.Handler {
 	windowed := false
 	for _, m := range members {
 		select {
 		case <-ctx.Done():
-			return &upstreamPoolHandler{members: members, windowed: windowed}
+			return &upstreamPoolHandler{members: members, windowed: windowed, sampler: sampler}
 		default:
 		}
 		if m.Window != nil || m.Days != nil {
 			windowed = true
 		}
 	}
-	return &upstreamPoolHandler{members: members, windowed: windowed}
+	return &upstreamPoolHandler{members: members, windowed: windowed, sampler: sampler}
 }
 
 type upstreamPoolHandler struct {
@@ -116,6 +132,9 @@ type upstreamPoolHandler struct {
 	// windowed is true when any member carries a window or a days set, i.e.
 	// the eligible set can change while a request is queued.
 	windowed bool
+	// sampler gates the V(2) [route] detail lines so the production-default
+	// verbosity does not log two lines per request.
+	sampler liblog.Sampler
 	// rr is the keyless round-robin tie-break counter. It is the only
 	// mutable state in the handler; pinning itself is stateless.
 	rr uint64
@@ -144,7 +163,9 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			slot.selected = true
 		}
 		member := p.members[memberIndex]
-		glog.V(2).Infof("[route] session=%s upstream=%s", sessionID, member.Upstream)
+		if bool(glog.V(2)) && (p.sampler == nil || p.sampler.IsSample()) {
+			glog.V(2).Infof("[route] session=%s upstream=%s", sessionID, member.Upstream)
+		}
 		if !p.windowed {
 			member.Handler.ServeHTTP(w, r)
 			return
@@ -158,11 +179,13 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if !signal.Bounced() {
 			return
 		}
-		glog.V(2).Infof(
-			"[route] session=%s upstream=%s eligible set changed while queued, selecting again",
-			sessionID,
-			member.Upstream,
-		)
+		if bool(glog.V(2)) && (p.sampler == nil || p.sampler.IsSample()) {
+			glog.V(2).Infof(
+				"[route] session=%s upstream=%s eligible set changed while queued, selecting again",
+				sessionID,
+				member.Upstream,
+			)
+		}
 	}
 }
 

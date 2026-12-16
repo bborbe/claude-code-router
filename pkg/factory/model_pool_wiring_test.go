@@ -363,7 +363,7 @@ var _ = Describe("CreateRouterFromConfig model pool wiring", func() {
 				Expect(flag.Set("v", oldV)).To(Succeed())
 				Expect(flag.Set("logtostderr", oldLogToStderr)).To(Succeed())
 			}()
-			Expect(flag.Set("v", "2")).To(Succeed())
+			Expect(flag.Set("v", "4")).To(Succeed())
 			Expect(flag.Set("logtostderr", "true")).To(Succeed())
 
 			// Request 1 holds A's single slot, so A's provider Saturated closure

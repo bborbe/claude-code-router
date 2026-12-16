@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- fix: default log level is now V(2) (`SetLoglevelDefault` 2, matching the Go Logging Guide and go-skeleton's `NewLogLevelSetter(2, 5m)`), and the per-request V(2) `[alias]`/`[route]` detail lines are gated by `log.DefaultSamplerFactory` (at most one line per 10s at V(2), every line at V(4)+), so the production-default log no longer floods with two route lines per request
+
 ## v0.64.0
 
 - feat: add provider-level `aliases:` and `ignoreGlobalAliases` — the provider is selected first (key pin, else global alias + model globs), then the chosen provider's effective alias map (global merged with the provider's own aliases, provider wins on the same key; or the provider's aliases alone with `ignoreGlobalAliases: true`) rewrites the forwarded model name; provider alias targets need not match any `models:` glob
