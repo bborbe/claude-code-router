@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.67.0
 
 - feat: utilization-aware pool selection — keyless least-loaded ranks members by in-flight/cap instead of raw in-flight count (raw count for uncapped members), a session pinned to a full member spills over immediately to the least-utilized eligible sibling with a free slot instead of queueing while siblings sit idle, and an omitted upstream `weight` defaults to `maxConcurrentRequests` (else 1; an explicit weight still overrides)
 
