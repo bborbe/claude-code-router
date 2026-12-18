@@ -44,17 +44,30 @@ func windowEligible(ctx context.Context, h http.Handler) bool {
 // handler that serves it (per-upstream proxy wrapped in its concurrency
 // limiter), the upstream URL used only for the [route] log line, and the
 // selection inputs — Weight for the weighted ring hash of a pinned
-// session, InFlight for least-loaded selection of keyless requests.
-// InFlight may be nil, meaning "always 0" (an uncapped member). Window,
-// when non-nil, restricts eligibility to the times its Contains holds;
-// Days, when non-nil, restricts eligibility to the weekdays its set
-// contains. A member whose weekday is not in its days set is excluded
-// from session pinning and least-loaded selection alike (spec 017).
+// session, InFlight and Cap for utilization-ranked least-loaded selection
+// of keyless requests and for spillover. InFlight may be nil, meaning
+// "always 0" (an uncapped member). Window, when non-nil, restricts
+// eligibility to the times its Contains holds; Days, when non-nil,
+// restricts eligibility to the weekdays its set contains. A member whose
+// weekday is not in its days set is excluded from session pinning and
+// least-loaded selection alike (spec 017).
 type UpstreamMember struct {
 	Upstream string
 	Handler  http.Handler
 	Weight   int
 	InFlight func() int
+	// Cap is the member's concurrency cap (maxConcurrentRequests). It is
+	// read only by utilization ranking: a capped member's load is
+	// InFlight/Cap, so a larger-cap member ranks less loaded than a
+	// smaller-cap one at the same raw count. Cap <= 0 means uncapped and
+	// falls back to the raw InFlight count.
+	Cap int
+	// Free reports whether the member's concurrency limiter has a free
+	// slot right now. Nil means "no limiter information" (an uncapped
+	// member or a direct-construction caller), which reads as free. A
+	// session pinned to a member whose Free returns false spills over to
+	// the least-utilized eligible sibling whose Free is true or nil.
+	Free func() bool
 	// Window, when non-nil, is the member's time-of-day eligibility
 	// window: the member is eligible only while Window.Contains(now)
 	// holds (spec 014). Nil = always eligible.
@@ -82,9 +95,13 @@ var realNow = func() libtime.DateTime { return libtime.DateTime(stdtime.Now()) }
 // and stateless, recomputable from the id, no session→member map — so
 // the session's upstream prompt cache stays warm on that server. A
 // request with an empty session id is sent to the least-loaded member
-// (fewest in-flight requests by the per-upstream semaphore), with
+// (lowest in-flight/cap utilization by the per-upstream semaphore, or raw
+// in-flight count when the member is uncapped), with
 // round-robin tie-breaking among equally-loaded members so keyless
 // floods spread instead of stacking on the first-declared member. A
+// pinned session whose member has no free slot spills over to the
+// least-utilized eligible sibling with a free slot instead of queueing
+// while a sibling sits idle. A
 // member whose time window does not contain "now", or whose weekday is
 // not in its days set, is excluded from both selection paths — the ring
 // and the least-loaded scan are computed over the eligible subset per
@@ -194,11 +211,84 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 // weighted ring-hash slot for a non-empty session id, or the least-loaded
 // member (round-robin among ties) for an empty one. Both selection paths
 // operate on the eligible subset only (spec 014).
+//
+// A session-pinned request whose pinned member has no free slot spills
+// over immediately to the least-utilized eligible sibling that has a free
+// slot, so it never queues while a sibling sits idle. When no sibling has
+// a free slot (or no Free func is wired) the pinned member is returned and
+// its own limiter queues as before.
 func (p *upstreamPoolHandler) selectMember(ctx context.Context, sessionID string) int {
 	if sessionID != "" {
-		return p.pinSlot(ctx, sessionID)
+		pinned := p.pinSlot(ctx, sessionID)
+		if p.saturated(pinned) {
+			if target, ok := p.spillTarget(ctx, pinned); ok {
+				return target
+			}
+		}
+		return pinned
 	}
 	return p.leastLoaded(ctx)
+}
+
+// saturated reports whether member i's concurrency limiter has no free
+// slot right now. A nil Free func (uncapped member or direct-construction
+// caller) reads as not saturated.
+func (p *upstreamPoolHandler) saturated(i int) bool {
+	f := p.members[i].Free
+	return f != nil && !f()
+}
+
+// free reports whether member i can take a request without queueing: true
+// when its Free func is nil (unknown/uncapped) or reports a free slot.
+func (p *upstreamPoolHandler) free(i int) bool {
+	f := p.members[i].Free
+	return f == nil || f()
+}
+
+// spillTarget returns the least-utilized eligible member other than
+// excluded that has a free slot, breaking ties by declaration order. ok is
+// false when no sibling can take the request.
+func (p *upstreamPoolHandler) spillTarget(ctx context.Context, excluded int) (int, bool) {
+	target := -1
+	targetNum, targetDen := 0, 1
+	for _, mi := range p.eligibleIndices(ctx) {
+		select {
+		case <-ctx.Done():
+			return 0, false
+		default:
+		}
+		if mi == excluded || !p.free(mi) {
+			continue
+		}
+		num, den := p.utilization(mi)
+		if target == -1 || lessUtilized(num, den, targetNum, targetDen) {
+			target = mi
+			targetNum, targetDen = num, den
+		}
+	}
+	return target, target != -1
+}
+
+// utilization returns member i's load as a numerator/denominator pair:
+// InFlight/Cap for a capped member, InFlight/1 for an uncapped one (raw
+// count fallback).
+func (p *upstreamPoolHandler) utilization(i int) (int, int) {
+	den := p.members[i].Cap
+	if den <= 0 {
+		den = 1
+	}
+	return p.inFlight(i), den
+}
+
+// lessUtilized reports whether ratio iNum/iDen is smaller than jNum/jDen,
+// compared by cross-multiplication so no floating point is involved.
+func lessUtilized(iNum, iDen, jNum, jDen int) bool {
+	return int64(iNum)*int64(jDen) < int64(jNum)*int64(iDen)
+}
+
+// equalUtilization reports whether ratio iNum/iDen equals jNum/jDen.
+func equalUtilization(iNum, iDen, jNum, jDen int) bool {
+	return int64(iNum)*int64(jDen) == int64(jNum)*int64(iDen)
 }
 
 // memberEligible reports whether member i is eligible for a dispatch; see
@@ -296,50 +386,52 @@ func (p *upstreamPoolHandler) pinSlot(ctx context.Context, sessionID string) int
 }
 
 // leastLoaded returns the index of the currently-eligible member with the
-// fewest in-flight requests, breaking ties round-robin (the atomic rr
+// lowest utilization — InFlight/Cap for a capped member, the raw InFlight
+// count for an uncapped one — breaking ties round-robin (the atomic rr
 // counter, cycled by the tie count) so equally-loaded members share
 // keyless traffic instead of stacking on the first-declared one. Members
 // whose window excludes "now" are not considered (spec 014).
 //
-// Each eligible member's load is read exactly once, into a snapshot: the
-// count is a live semaphore gauge, so a second read while collecting the
-// ties could observe a different value and leave no member matching the
-// minimum — an empty tie slice, and a divide-by-zero on the modulo below.
-// Every later step reads the snapshot, so the minimum is always present in
-// it and the tie slice is never empty.
+// Each eligible member's load and cap are read exactly once, into a
+// snapshot: the count is a live semaphore gauge, so a second read while
+// collecting the ties could observe a different value and leave no member
+// matching the minimum — an empty tie slice, and a divide-by-zero on the
+// modulo below. Every later step reads the snapshot, so the minimum is
+// always present in it and the tie slice is never empty.
 func (p *upstreamPoolHandler) leastLoaded(ctx context.Context) int {
 	idx := p.eligibleIndices(ctx)
 	if len(idx) == 0 {
 		return 0
 	}
-	loads := make([]int, len(idx))
+	nums := make([]int, len(idx))
+	dens := make([]int, len(idx))
 	for i, mi := range idx {
 		select {
 		case <-ctx.Done():
 			return 0
 		default:
 		}
-		loads[i] = p.inFlight(mi)
+		nums[i], dens[i] = p.utilization(mi)
 	}
-	min := loads[0]
-	for _, load := range loads[1:] {
+	minIdx := 0
+	for i := 1; i < len(idx); i++ {
 		select {
 		case <-ctx.Done():
 			return 0
 		default:
 		}
-		if load < min {
-			min = load
+		if lessUtilized(nums[i], dens[i], nums[minIdx], dens[minIdx]) {
+			minIdx = i
 		}
 	}
 	ties := make([]int, 0, len(idx))
-	for i, load := range loads {
+	for i := range idx {
 		select {
 		case <-ctx.Done():
 			return 0
 		default:
 		}
-		if load == min {
+		if equalUtilization(nums[i], dens[i], nums[minIdx], dens[minIdx]) {
 			ties = append(ties, idx[i])
 		}
 	}

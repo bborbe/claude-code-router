@@ -696,9 +696,12 @@ func (c *Config) Validate(ctx context.Context) error {
 //   - A provider with no `upstreams` is synthesized into a one-entry pool
 //     carrying its provider-level token, caps, window, and days with
 //     Weight 1, written back into c.Providers.
-//   - Every explicitly-declared entry with Weight 0 gets Weight 1 (with a
-//     plain int field yaml.v3 cannot distinguish `weight: 0` from an absent
-//     key, so 0 is the default, not a misconfiguration).
+//   - Every explicitly-declared entry with Weight 0 gets its
+//     MaxConcurrentRequests as Weight when that cap is positive (so an
+//     8/4/4/4 pool distributes pinned sessions 2:1:1:1 by default), else
+//     Weight 1 (with a plain int field yaml.v3 cannot distinguish
+//     `weight: 0` from an absent key, so 0 is the default, not a
+//     misconfiguration). An explicit positive weight always wins.
 //
 // After this step every provider in c.Providers has a non-empty Upstreams.
 //
@@ -752,7 +755,11 @@ func (c *Config) normalizeUpstreams(ctx context.Context) error {
 			default:
 			}
 			if prov.Upstreams[i].Weight == 0 {
-				prov.Upstreams[i].Weight = 1
+				if prov.Upstreams[i].MaxConcurrentRequests > 0 {
+					prov.Upstreams[i].Weight = prov.Upstreams[i].MaxConcurrentRequests
+				} else {
+					prov.Upstreams[i].Weight = 1
+				}
 			}
 		}
 		c.Providers[name] = prov

@@ -608,11 +608,12 @@ func buildUpstreamMembers(
 			queueWait,
 		)
 		// Captured from the UNWRAPPED member limiter, before the host cap is
-		// wrapped outside it (spec 019): least-loaded selection and the
-		// exported dispatched/queued gauges read the MEMBER's occupancy, not
-		// the host's, so a request waiting for a host slot is attributed to no
-		// provider.
+		// wrapped outside it (spec 019): least-loaded selection, spillover
+		// selection and the exported dispatched/queued gauges read the
+		// MEMBER's occupancy, not the host's, so a request waiting for a host
+		// slot is attributed to no provider.
 		inFlight, queued := memberCounters(memberHandler)
+		free := memberFreeSlot(memberHandler)
 		// Host cap OUTSIDE the per-member limiter (spec 019): a request takes
 		// its host slot first, then its member slot.
 		memberHandler = hostLimiterFor(
@@ -629,6 +630,8 @@ func buildUpstreamMembers(
 			Handler:  memberHandler,
 			Weight:   up.Weight,
 			InFlight: inFlight,
+			Cap:      up.MaxConcurrentRequests,
+			Free:     free,
 			Window:   up.Window,
 			Days:     up.Days,
 			Now:      now.Now,
@@ -700,6 +703,17 @@ func memberCounters(memberHandler http.Handler) (inFlight func() int, queued fun
 		queued = limiter.Queued
 	}
 	return inFlight, queued
+}
+
+// memberFreeSlot returns the member limiter's live free-slot predicate, or
+// nil for an uncapped member (NewConcurrencyLimiter returns next unchanged
+// when maxConcurrentRequests <= 0, so no limiter exists and the pool
+// handler treats the member as free).
+func memberFreeSlot(memberHandler http.Handler) func() bool {
+	if limiter, ok := memberHandler.(interface{ Available() bool }); ok {
+		return limiter.Available
+	}
+	return nil
 }
 
 // registerUpstreamInFlight registers the ccrouter_upstream_inflight{host}

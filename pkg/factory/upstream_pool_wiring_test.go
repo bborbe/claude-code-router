@@ -204,7 +204,7 @@ var _ = Describe("CreateRouterFromConfig upstream pool wiring", func() {
 	})
 
 	It(
-		"AC 5: a capped member holds at most its cap; the next pinned request is 429'd through the real dispatch path",
+		"a pinned request spills to an idle sibling when its member is full, and 429s when no sibling is free",
 		func() {
 			cfg := makePoolConfig([]pkg.Upstream{
 				{Upstream: a.url, Weight: 1, MaxConcurrentRequests: 1, MaxConcurrentWaitSeconds: 1},
@@ -225,23 +225,29 @@ var _ = Describe("CreateRouterFromConfig upstream pool wiring", func() {
 				atomic.LoadInt32(&b.inFlight),
 			).To(BeNumerically("==", 0), "member B must stay idle")
 
-			// Request 2, same session → pinned to A whose slot is held → 429 after
-			// the ~1s wait. B is idle, so the cap is provably A's own, not a shared
-			// pool cap.
+			// Request 2, same session → pinned to A whose slot is held, but B is
+			// idle → spills over to B instead of queueing on A.
 			rec2 := httptest.NewRecorder()
-			router.ServeHTTP(rec2, sessionedRequest(idA, "m2"))
-			Expect(rec2.Code).To(Equal(http.StatusTooManyRequests))
-			Expect(rec2.Body.String()).To(ContainSubstring("rate_limit_error"))
+			done2 := serveAsync(router, rec2, sessionedRequest(idA, "m2"))
+			Eventually(func() int32 { return atomic.LoadInt32(&b.inFlight) }, "1s", "10ms").
+				Should(BeNumerically("==", 1), "request 2 must spill over to member B")
 			Expect(
 				atomic.LoadInt32(&a.inFlight),
 			).To(BeNumerically("==", 1), "A's in-flight must not change")
-			Expect(
-				atomic.LoadInt32(&b.inFlight),
-			).To(BeNumerically("==", 0), "B never saw request 2")
+
+			// Request 3, same session → A full and B full → queues on the pinned
+			// member A and 429s after the ~1s wait.
+			rec3 := httptest.NewRecorder()
+			router.ServeHTTP(rec3, sessionedRequest(idA, "m3"))
+			Expect(rec3.Code).To(Equal(http.StatusTooManyRequests))
+			Expect(rec3.Body.String()).To(ContainSubstring("rate_limit_error"))
 
 			a.unblock()
+			b.unblock()
 			Eventually(done1, "1s").Should(BeClosed())
+			Eventually(done2, "1s").Should(BeClosed())
 			Expect(rec1.Code).To(Equal(http.StatusOK))
+			Expect(rec2.Code).To(Equal(http.StatusOK))
 		},
 	)
 

@@ -1279,6 +1279,58 @@ providers:
 			Expect(upstreams[1].Weight).To(Equal(1))
 		})
 
+		It(
+			"defaults an absent weight to maxConcurrentRequests, so 8/4/4/4 pools weight 2:1:1:1",
+			func() {
+				p := write(`
+router:
+  default_provider: x
+providers:
+  x:
+    models: ["foo-*"]
+    upstreams:
+      - upstream: https://a.example
+        maxConcurrentRequests: 8
+      - upstream: https://b.example
+        maxConcurrentRequests: 4
+      - upstream: https://c.example
+        maxConcurrentRequests: 4
+      - upstream: https://d.example
+        maxConcurrentRequests: 4
+`)
+				cfg, err := pkgcfg.Load(context.Background(), p)
+				Expect(err).NotTo(HaveOccurred())
+				upstreams := cfg.Providers["x"].Upstreams
+				Expect(upstreams).To(HaveLen(4))
+				Expect(upstreams[0].Weight).To(Equal(8))
+				Expect(upstreams[1].Weight).To(Equal(4))
+				Expect(upstreams[2].Weight).To(Equal(4))
+				Expect(upstreams[3].Weight).To(Equal(4))
+			},
+		)
+
+		It("keeps an explicit weight over the maxConcurrentRequests default", func() {
+			p := write(`
+router:
+  default_provider: x
+providers:
+  x:
+    models: ["foo-*"]
+    upstreams:
+      - upstream: https://a.example
+        weight: 1
+        maxConcurrentRequests: 8
+      - upstream: https://b.example
+        maxConcurrentRequests: 4
+`)
+			cfg, err := pkgcfg.Load(context.Background(), p)
+			Expect(err).NotTo(HaveOccurred())
+			upstreams := cfg.Providers["x"].Upstreams
+			Expect(upstreams).To(HaveLen(2))
+			Expect(upstreams[0].Weight).To(Equal(1))
+			Expect(upstreams[1].Weight).To(Equal(4))
+		})
+
 		It("rejects a negative upstream weight, naming the provider", func() {
 			p := write(`
 router:
