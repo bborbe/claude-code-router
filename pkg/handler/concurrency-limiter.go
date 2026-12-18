@@ -194,6 +194,16 @@ func (l *concurrencyLimiter) InFlight() int {
 	return len(l.sem)
 }
 
+// Available reports whether the limiter has a free slot right now. The
+// pool handler's spillover selection reads it to decide whether a sibling
+// member can take a request without queueing. Only valid on a real limiter
+// (constructed with maxConcurrentRequests > 0); the <= 0 no-op path
+// returns next unchanged and has no limiter, so the pool handler treats a
+// missing Available as free.
+func (l *concurrencyLimiter) Available() bool {
+	return len(l.sem) < cap(l.sem)
+}
+
 // Queued returns the number of requests currently blocked waiting for a
 // slot. It is the counterpart to InFlight: a request holding a slot is
 // dispatched, a request that found every slot held is queued, and no

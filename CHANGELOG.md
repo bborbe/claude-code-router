@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: utilization-aware pool selection — keyless least-loaded ranks members by in-flight/cap instead of raw in-flight count (raw count for uncapped members), a session pinned to a full member spills over immediately to the least-utilized eligible sibling with a free slot instead of queueing while siblings sit idle, and an omitted upstream `weight` defaults to `maxConcurrentRequests` (else 1; an explicit weight still overrides)
+
 ## v0.66.1
 
 - fix: move the per-request `[route]` detail lines from glog V(2) to V(3) so the production-default V(2) log carries no per-request route lines — `[route] session=<id> upstream=<url>` (upstream pool, incl. the reselect line), `[route] key matched provider=<name>` and `[route] model="<m>" matched "<glob>" -> provider=<name>` now log at V(3) (sampled at most once per 10s; every line at V(4)+), while the always-on `[req]` line already names the chosen provider (`provider=<name>/<index>`); `[alias]`, `[route] model=<pool> -> ...`, `[route] provider=... window=closed` and `[1m-strip]` stay at V(2)
