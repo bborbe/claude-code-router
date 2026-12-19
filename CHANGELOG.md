@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.67.1
 
 - fix: key-pinned routing (`allowedApiKeys`) claims a request only when the requested model is served by the pinned provider — matches its `models:` globs after global alias resolution (raw name when `ignoreGlobalAliases: true`) or is a key in its provider-level `aliases:` — otherwise the request falls through to the model-glob walk, so a `cc-private-sa` session requesting `claude-fable-5-2` with no alias reaches `anthropic-subscription` instead of 404ing on the vLLM proxy
 
