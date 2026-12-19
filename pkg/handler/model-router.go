@@ -53,13 +53,17 @@ type ModelRoute struct {
 	RequiresLeadingSystem []string
 	// AllowedApiKeys carries this route's provider's `allowedApiKeys`
 	// config list. When the request's presented x-api-key (from the auth
-	// middleware's context) is in one of these lists, the router dispatches
-	// to that provider directly — the key is an explicit override that wins
-	// over model-glob matching. Because Config.Validate rejects a key
-	// claimed by more than one provider, at most one route ever matches a
-	// presented key. Nil or empty (the default for every route built from a
-	// config that omits the field) means: this provider claims no keys, so
-	// it is only reachable via glob routing.
+	// middleware's context) is in one of these lists AND the requested model
+	// is served by this provider (matches its `models:` globs after global
+	// alias resolution, or is a key in its provider-level aliases), the
+	// router dispatches to that provider directly — the key is an explicit
+	// override that wins over model-glob matching among providers that serve
+	// the model. A model the pinned provider does not serve falls through to
+	// the glob walk. Because Config.Validate rejects a key claimed by more
+	// than one provider, at most one provider ever matches a presented key.
+	// Nil or empty (the default for every route built from a config that
+	// omits the field) means: this provider claims no keys, so it is only
+	// reachable via glob routing.
 	AllowedApiKeys []string `display:"length"`
 }
 
@@ -235,6 +239,30 @@ func effectiveAliases(global map[string]string, pc ProviderAliasConfig) map[stri
 	return merged
 }
 
+// routeServesModel reports whether route's provider serves the requested
+// model: either the provider's own alias map rewrites the raw model name,
+// or the route's `models:` glob matches the selection model (the global
+// alias resolution applied only when the provider does not set
+// ignoreGlobalAliases). The key pin only selects a provider that serves
+// the model; otherwise routing falls through to the glob walk.
+func routeServesModel(
+	route ModelRoute,
+	model string,
+	aliases map[string]string,
+	providerAliases map[string]ProviderAliasConfig,
+) bool {
+	pc := providerAliases[route.ProviderName]
+	if _, ok := pc.Aliases[model]; ok {
+		return true
+	}
+	selectionModel := model
+	if resolved, ok := aliases[model]; ok && model != "" && !pc.IgnoreGlobalAliases {
+		selectionModel = resolved
+	}
+	ok, _ := path.Match(route.Pattern, selectionModel)
+	return ok
+}
+
 //nolint:gocognit,funlen,maintidx,gocyclo // single-pass request flow: read body → resolve alias →
 func newModelRouter(
 	routes []ModelRoute,
@@ -375,22 +403,36 @@ func newModelRouter(
 			matchedByKey := false
 			if presentedKey := PresentedApiKeyFromContext(r.Context()); presentedKey != "" {
 				for _, route := range routes {
-					if containsString(route.AllowedApiKeys, presentedKey) {
-						if !windowEligible(r.Context(), route.Handler) {
-							// The key-pinned provider has no eligible member: fall
-							// through to the glob walk / default (spec 014 DB 4).
-							closedProvider = route.ProviderName
-							break
-						}
-						providerName = route.ProviderName
-						target = route.Handler
-						requiresLeadingSystem = route.RequiresLeadingSystem
-						if sampled {
-							glog.V(3).Infof("[route] key matched provider=%s", providerName)
-						}
-						matchedByKey = true
+					if !containsString(route.AllowedApiKeys, presentedKey) {
+						continue
+					}
+					// The key pins its provider only for models that provider
+					// actually serves: a model its `models:` glob matches
+					// (after global alias resolution, unless the provider sets
+					// ignoreGlobalAliases), or one its own provider-level
+					// aliases rewrite. A model the pinned provider does not
+					// serve falls through to the glob walk, so e.g.
+					// claude-fable-5-2 in a key-pinned deepseek session reaches
+					// anthropic-subscription instead of 404ing on the deepseek
+					// upstream. Among providers that do serve the model, the key
+					// still wins over globs (spec 010).
+					if !routeServesModel(route, model, aliases, providerAliases) {
+						continue
+					}
+					if !windowEligible(r.Context(), route.Handler) {
+						// The key-pinned provider has no eligible member: fall
+						// through to the glob walk / default (spec 014 DB 4).
+						closedProvider = route.ProviderName
 						break
 					}
+					providerName = route.ProviderName
+					target = route.Handler
+					requiresLeadingSystem = route.RequiresLeadingSystem
+					if sampled {
+						glog.V(3).Infof("[route] key matched provider=%s", providerName)
+					}
+					matchedByKey = true
+					break
 				}
 			}
 			for _, route := range routes {
