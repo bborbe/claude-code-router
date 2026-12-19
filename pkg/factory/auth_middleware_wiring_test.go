@@ -492,18 +492,20 @@ var _ = Describe("CreateRouterFromConfig key routing wiring", func() {
 		srvB.Close()
 	})
 
-	// keyRoutingConfig builds the two-provider config for AC 3/4/5. Both
-	// providers live in the deepseek namespace; provider A's `deepseek-*`
-	// glob is the one a `deepseek-v4-pro` request glob-routes to, while
-	// provider B carries its own outbound token and claims dark-factory-key
-	// under a narrower glob. This keeps every assertion deterministic: the
-	// factory ranges over the providers map (order not guaranteed), so if
-	// both providers matched the AC 3/4/5 model, the glob-selected provider
-	// would be random and AC 4/5's "arrives at provider A / never reaches B"
-	// could not be asserted reliably. The "two providers sharing one glob,
-	// key overrides the competing glob" semantics ARE covered deterministically
-	// in the unit tests (pkg/handler/model-router_test.go), where route order
-	// is a fixed slice.
+	// keyRoutingConfig builds the two-provider config for AC 3/4/5. Provider
+	// A's `deepseek-a-*` glob is the one a `deepseek-a-pro` request
+	// glob-routes to, while provider B carries its own outbound token and
+	// claims dark-factory-key under its own `deepseek-b-*` glob (which a
+	// `deepseek-b-pro` request matches). This keeps every assertion
+	// deterministic: the factory ranges over the providers map (order not
+	// guaranteed), so if both providers matched the AC 3/4/5 model, the
+	// glob-selected provider would be random and AC 4/5's "arrives at
+	// provider A / never reaches B" could not be asserted reliably. The key
+	// pin only claims models provider B serves (its `models:` globs), so AC 3
+	// sends a deepseek-b-* model. The "two providers sharing one glob, key
+	// overrides the competing glob" semantics ARE covered deterministically
+	// in the unit tests (pkg/handler/model-router_key_routing_test.go), where
+	// route order is a fixed slice.
 	//
 	// The top-level registry is the auth superset: it accepts both
 	// dark-factory-key and the unclaimed registry-only-key (spec DB 2),
@@ -513,10 +515,10 @@ var _ = Describe("CreateRouterFromConfig key routing wiring", func() {
 			Router:         pkg.Router{DefaultProvider: "provider-a"},
 			AllowedApiKeys: []string{"dark-factory-key", "registry-only-key"},
 			Providers: map[string]pkg.Provider{
-				"provider-a": {Upstream: srvA.URL, Models: []string{"deepseek-*"}},
+				"provider-a": {Upstream: srvA.URL, Models: []string{"deepseek-a-*"}},
 				"provider-b": {
 					Upstream:       srvB.URL,
-					Models:         []string{"deepseek-dark-factory-*"},
+					Models:         []string{"deepseek-b-*"},
 					Token:          "b-token",
 					AllowedApiKeys: []string{"dark-factory-key"},
 				},
@@ -548,7 +550,7 @@ var _ = Describe("CreateRouterFromConfig key routing wiring", func() {
 			)
 			Expect(err).NotTo(HaveOccurred())
 
-			body := `{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hi"}]}`
+			body := `{"model":"deepseek-b-pro","messages":[{"role":"user","content":"hi"}]}`
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, newV1Request("10.0.0.1:12345", "dark-factory-key", body))
 
@@ -571,14 +573,14 @@ var _ = Describe("CreateRouterFromConfig key routing wiring", func() {
 			)
 			Expect(err).NotTo(HaveOccurred())
 
-			body := `{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hi"}]}`
+			body := `{"model":"deepseek-a-pro","messages":[{"role":"user","content":"hi"}]}`
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, newV1Request("10.0.0.1:12345", "registry-only-key", body))
 
 			// The auth gate accepted the unclaimed key (200), but the key is
 			// claimed by no provider so routing falls to the glob path — the
 			// same as the keyless case (spec DB 3). Provider A is the only
-			// glob match for deepseek-v4-pro.
+			// glob match for deepseek-a-pro.
 			Expect(rec.Code).To(Equal(http.StatusOK))
 			Expect(countA).To(Equal(1), "glob-selected request must reach provider A")
 			Expect(countB).To(Equal(0), "unclaimed key must never pin to provider B")
@@ -596,7 +598,7 @@ var _ = Describe("CreateRouterFromConfig key routing wiring", func() {
 			)
 			Expect(err).NotTo(HaveOccurred())
 
-			body := `{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hi"}]}`
+			body := `{"model":"deepseek-a-pro","messages":[{"role":"user","content":"hi"}]}`
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, newV1Request("127.0.0.1:54321", "", body))
 

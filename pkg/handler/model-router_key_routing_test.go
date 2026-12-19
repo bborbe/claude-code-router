@@ -90,12 +90,36 @@ var _ = Describe("ModelRouter key routing", func() {
 		},
 	)
 
-	It("AC 3: a claimed key wins even when its provider's glob would NOT match the model", func() {
-		// deepseek-v4-pro globs to seibert-vllm; the key's provider is
-		// seibert-dark-factory, whose glob (deepseek-*) would match too — but
-		// use a model that glob-routes elsewhere entirely (claude-opus-4-7
-		// would match an anthropic route, not the key-holder's). The key
-		// still wins regardless of the model name.
+	It(
+		"key pin does not claim a model its provider does not serve — falls through to the glob walk",
+		func() {
+			// claude-opus-4-7 globs to anthropic-subscription; the key's
+			// provider (seibert-dark-factory, models deepseek-*) does not serve
+			// claude-*, so the pin is skipped and the glob walk routes the
+			// request to anthropic-subscription.
+			routes = append(routes, handler.ModelRoute{
+				Pattern:      "claude-*",
+				ProviderName: "anthropic-subscription",
+				Handler:      labelHandler("anthropic"),
+			})
+			mux = handler.NewModelRouter(
+				routes,
+				"default-fallback",
+				fallback,
+				nil,
+				alwaysSample,
+				testMetrics,
+				testDateTime,
+			)
+			mux.ServeHTTP(rec, postWithKey(`{"model":"claude-opus-4-7"}`, "dark-factory-key"))
+			Expect(rec.Body.String()).To(Equal("anthropic"))
+		},
+	)
+
+	It("key pin applies when a global alias resolves into the pinned provider's glob", func() {
+		// claude-fable-5-2 aliases to deepseek-v4-pro, which matches the
+		// key-holding provider's deepseek-* glob, so the pin still wins over
+		// the anthropic-subscription claude-* route.
 		routes = append(routes, handler.ModelRoute{
 			Pattern:      "claude-*",
 			ProviderName: "anthropic-subscription",
@@ -105,13 +129,49 @@ var _ = Describe("ModelRouter key routing", func() {
 			routes,
 			"default-fallback",
 			fallback,
-			nil,
+			map[string]string{"claude-fable-5-2": "deepseek-v4-pro"},
 			alwaysSample,
 			testMetrics,
 			testDateTime,
 		)
-		mux.ServeHTTP(rec, postWithKey(`{"model":"claude-opus-4-7"}`, "dark-factory-key"))
+		mux.ServeHTTP(rec, postWithKey(`{"model":"claude-fable-5-2"}`, "dark-factory-key"))
 		Expect(rec.Body.String()).To(Equal("seibert-dark-factory"))
+	})
+
+	It("key pin applies when the pinned provider's own aliases rewrite the model", func() {
+		// The provider's models glob (anthropic-real-*) does not match
+		// claude-opus-5-5, but its provider-level alias key does, so the pin
+		// claims the request ahead of the anthropic-subscription route.
+		routes = append(routes,
+			handler.ModelRoute{
+				Pattern:      "claude-*",
+				ProviderName: "anthropic-subscription",
+				Handler:      labelHandler("anthropic"),
+			},
+			handler.ModelRoute{
+				Pattern:        "anthropic-real-*",
+				ProviderName:   "anthropic-apikey",
+				Handler:        labelHandler("anthropic-apikey"),
+				AllowedApiKeys: []string{"apikey-caller"},
+			},
+		)
+		mux = handler.NewModelRouterWithProviderAliases(
+			routes,
+			"default-fallback",
+			fallback,
+			nil,
+			nil,
+			map[string]handler.ProviderAliasConfig{
+				"anthropic-apikey": {
+					Aliases: map[string]string{"claude-opus-5-5": "anthropic-real-opus"},
+				},
+			},
+			alwaysSample,
+			testMetrics,
+			testDateTime,
+		)
+		mux.ServeHTTP(rec, postWithKey(`{"model":"claude-opus-5-5"}`, "apikey-caller"))
+		Expect(rec.Body.String()).To(Equal("anthropic-apikey"))
 	})
 
 	It("AC 4: a valid-but-unclaimed key routes by glob exactly like the keyless case", func() {
