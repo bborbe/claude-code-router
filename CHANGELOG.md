@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.68.0
 
 - feat: show per-target rows on the live slot-load page — `GET /api/slots` now includes a `targets` list (member index, eligibility label, dispatched, limit, queued, output tok/s) for providers with more than one upstream, fed by the per-member dispatched/queued closures and output-token attribution from the selected upstream member index; single-target providers stay one row, and labels never expose upstream URLs or tokens
 
