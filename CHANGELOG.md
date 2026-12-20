@@ -7,6 +7,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 ## Unreleased
 
 - feat: spread requests across co-located upstream-pool members by current utilization — when every member of a pool resolves to the same `upstream` URL, session pinning is skipped and every request goes to the least-loaded member (in-flight / `maxConcurrentRequests`, round-robin ties), so a pool of API keys against one backend shares load evenly instead of pinning a session onto one key; pools with distinct upstream URLs keep session pinning and spillover unchanged
+- feat: redesign the slot-load dashboard to match the dark mockup — compact dispatched/limit capacity bars, muted zero values, highlighted throughput, semantic verdict badges, grouped provider and target rows with a stacked card layout on narrow screens; every data value, row order and the 1.5 s polling are unchanged
 
 ## v0.68.0
 

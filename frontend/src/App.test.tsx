@@ -88,4 +88,32 @@ describe("App", () => {
     expect(rows[3]).toContain("uncapped");
     expect(rows[3]).toContain("2 / ∞");
   });
+
+  it("renders semantic badges, muted zeros and the formatted UTC timestamp", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(snapshot), { status: 200 })),
+    );
+    const { container } = render(<App />);
+
+    await waitFor(() => expect(container.querySelectorAll("tbody tr").length).toBe(4));
+    const meta = container.querySelector(".rs-meta");
+    expect(meta?.textContent).toContain("Updated (UTC)");
+    expect(meta?.textContent).toContain("15 Dec 2026 · 12:00:00");
+    expect(meta?.textContent).toContain("300s");
+
+    const badges = Array.from(container.querySelectorAll(".rs-badge")).map(
+      (b) => b.className,
+    );
+    expect(badges[0]).toContain("good");
+
+    // the uncapped row has queued, wait, 429s and tok/s all zero: all muted
+    const zeroCells = container.querySelectorAll(
+      "tbody tr:nth-child(4) td.rs-muted-value",
+    );
+    expect(zeroCells.length).toBe(4);
+    // nonzero throughput is highlighted
+    const rateCells = container.querySelectorAll("tbody tr .rs-rate");
+    expect(rateCells.length).toBe(3);
+  });
 });
