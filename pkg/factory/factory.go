@@ -403,7 +403,7 @@ func CreateRouterFromConfig(
 			o.currentDateTime.Now,
 			metrics.ColdPrefillBudgetTokens,
 		)
-		providerHandler := handler.NewUpstreamPoolHandler(ctx, members)
+		providerHandler := newProviderPoolHandler(ctx, members, prov)
 		// The cold-start admission gate wraps the provider's pool handler
 		// (spec 019), wired to the backpressure controller (spec 020), and
 		// sits INSIDE the throttle gate and the breaker — the innermost gate
@@ -538,6 +538,23 @@ func CreateRouterFromConfig(
 	}
 	mux := buildMux(modelRouter, gatherer, cfg.Trace, authKeys, slotLoad, o.frontendFS)
 	return mux, nil
+}
+
+// newProviderPoolHandler builds a provider's upstream-pool handler with the
+// provider-level stickySessions option: stickySessions: false disables
+// session pinning for the pool. Upstream 429 failover applies to every
+// multi-member pool regardless of this setting.
+func newProviderPoolHandler(
+	ctx context.Context,
+	members []handler.UpstreamMember,
+	prov pkg.Provider,
+) http.Handler {
+	return handler.NewUpstreamPoolHandlerWithOptions(
+		ctx,
+		members,
+		liblog.DefaultSamplerFactory.Sampler(),
+		!prov.StickySessionsEnabled(),
+	)
 }
 
 // buildUpstreamMembers resolves one provider's upstreams into runtime pool
