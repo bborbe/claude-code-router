@@ -217,7 +217,13 @@ type upstreamPoolHandler struct {
 
 func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sessionID := SessionIDFromContext(r.Context())
-	bodyBytes, bodyRead := bufferRequestBody(r)
+	// Buffer the request body only when a 429 retry is possible (more than
+	// one member in the pool); a single-member pool never retries.
+	var bodyBytes []byte
+	bodyRead := false
+	if len(p.members) > 1 {
+		bodyBytes, bodyRead = bufferRequestBody(r)
+	}
 	tried := map[int]bool{}
 	retrying := false
 	for {
@@ -241,7 +247,7 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			p.logReselect(sessionID, member.Upstream)
 			continue
 		}
-		if cw.isTooManyRequests() {
+		if cw.retryableTooManyRequests() {
 			tried[memberIndex] = true
 			retrying = true
 			if _, ok := p.leastLoadedExcluding(r.Context(), tried); !ok {
@@ -675,8 +681,28 @@ func (c *retryCaptureWriter) passThrough() {
 	}
 }
 
-func (c *retryCaptureWriter) isTooManyRequests() bool {
-	return c.wrote && c.status == http.StatusTooManyRequests
+// retryableTooManyRequests reports whether the member's response is an
+// upstream 429 that another member may succeed on. A router-local 429 — the
+// concurrency limiter's queue timeout, the cold-start gate, the circuit
+// breaker, the throttle gate, all of which write limiter429Body — is not
+// retried: those gates are shared by the whole provider, so retrying on
+// another member would only multiply the wait.
+func (c *retryCaptureWriter) retryableTooManyRequests() bool {
+	return c.wrote && c.status == http.StatusTooManyRequests &&
+		c.body.String() != limiter429Body
+}
+
+// Flush implements http.Flusher for http.NewResponseController. A buffered
+// 429 is not flushed — flushing would commit its headers to the client
+// before the pool decides whether to retry. A passed-through response
+// flushes the underlying writer.
+func (c *retryCaptureWriter) Flush() {
+	if !c.passed {
+		return
+	}
+	if f, ok := c.underlying.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 // flush writes the final response to the underlying writer. A passed-through
