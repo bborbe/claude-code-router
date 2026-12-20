@@ -28,6 +28,7 @@ var _ = Describe("SlotLoadJSONHandler", func() {
 			map[string][]func() int{"p": {func() int { return 1 }}},
 			map[string][]func() int{"p": {func() int { return 0 }}},
 			map[string]func() float64{"p": func() float64 { return 4 }},
+			nil,
 		)
 		h := handler.NewSlotLoadJSONHandler(tracker)
 
@@ -45,6 +46,60 @@ var _ = Describe("SlotLoadJSONHandler", func() {
 		Expect(snapshot.Providers[0].Limit).NotTo(BeNil())
 		Expect(*snapshot.Providers[0].Limit).To(Equal(4.0))
 		Expect(snapshot.Providers[0].Verdict).To(Equal(api.SlotVerdictTooLow))
+	})
+
+	It("serves per-target rows for multi-target providers only and no secret fields", func() {
+		clock := libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 0, 0, 0, stdtime.UTC)))
+		tracker := handler.NewSlotLoadTracker(
+			clock,
+			map[string][]func() int{
+				"multi":  {func() int { return 1 }, func() int { return 2 }},
+				"single": {func() int { return 1 }},
+			},
+			map[string][]func() int{
+				"multi":  {nil, nil},
+				"single": {nil},
+			},
+			map[string]func() float64{
+				"multi":  func() float64 { return 4 },
+				"single": func() float64 { return 2 },
+			},
+			map[string][]handler.SlotTargetSpec{
+				"multi":  {{Label: "day", Cap: 2}, {Label: "night", Cap: 2}},
+				"single": {{Label: "", Cap: 2}},
+			},
+		)
+		tracker.RecordTargetOutputTokens("multi", 1, 120)
+		h := handler.NewSlotLoadJSONHandler(tracker)
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/slots", nil))
+
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		var snapshot api.SlotLoadSnapshot
+		Expect(json.Unmarshal(rec.Body.Bytes(), &snapshot)).To(Succeed())
+		Expect(snapshot.Providers).To(HaveLen(2))
+		var multi, single api.SlotProviderLoad
+		for _, p := range snapshot.Providers {
+			switch p.Provider {
+			case "multi":
+				multi = p
+			case "single":
+				single = p
+			}
+		}
+		Expect(multi.Targets).To(HaveLen(2))
+		Expect(multi.Targets[0].Index).To(Equal(0))
+		Expect(multi.Targets[0].Label).To(Equal("day"))
+		Expect(multi.Targets[0].Dispatched).To(Equal(1))
+		Expect(multi.Targets[1].Label).To(Equal("night"))
+		Expect(multi.Targets[1].Dispatched).To(Equal(2))
+		Expect(single.Targets).To(BeEmpty())
+
+		body := rec.Body.String()
+		Expect(body).NotTo(ContainSubstring(`"token"`))
+		Expect(body).NotTo(ContainSubstring(`"url"`))
 	})
 })
 

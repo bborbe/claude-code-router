@@ -39,6 +39,14 @@ td:first-child {
 th {
   font-weight: 600;
 }
+tr.target td {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  opacity: 0.8;
+}
+tr.target td:first-child {
+  padding-left: 1.6rem;
+}
 .verdict {
   font-weight: 600;
 }

@@ -585,6 +585,10 @@ func newModelRouter(
 		defer end()
 		target.ServeHTTP(ur, r)
 		member := slot.memberLabel()
+		memberIndex := -1
+		if slot.selected {
+			memberIndex = slot.index
+		}
 
 		status := rec.status
 		if status == 0 {
@@ -623,7 +627,7 @@ func newModelRouter(
 				rec.Header().Get("Content-Type"),
 				rec.Header().Get("Content-Encoding"),
 			)
-			recordTokensFromUsage(metrics, providerName, modelLabel, usage)
+			recordTokensFromUsage(metrics, providerName, modelLabel, usage, memberIndex)
 		}
 
 		// Always log non-200 (errors are signal); sample 200s to keep the
@@ -775,14 +779,23 @@ func resolveModelLabel(resolvedModel, origModel string) string {
 //
 // Token counting is best-effort observability: a parse failure never
 // affects the request-serving path.
-func recordTokensFromUsage(metrics *Metrics, provider, model string, usage TokenUsage) {
-	recordTokenDirection(metrics, provider, model, "input", usage.Input)
-	recordTokenDirection(metrics, provider, model, "output", usage.Output)
+func recordTokensFromUsage(
+	metrics *Metrics,
+	provider, model string,
+	usage TokenUsage,
+	member int,
+) {
+	recordTokenDirection(metrics, provider, model, "input", usage.Input, -1)
+	recordTokenDirection(metrics, provider, model, "output", usage.Output, member)
 	recordCacheTokenDirection(metrics, provider, model, "read", usage.CacheRead)
 	recordCacheTokenDirection(metrics, provider, model, "creation", usage.CacheCreation)
 }
 
-func recordTokenDirection(metrics *Metrics, provider, model, direction, raw string) {
+func recordTokenDirection(
+	metrics *Metrics,
+	provider, model, direction, raw string,
+	member int,
+) {
 	if raw == "" || raw == "-" {
 		return
 	}
@@ -791,7 +804,7 @@ func recordTokenDirection(metrics *Metrics, provider, model, direction, raw stri
 		glog.V(2).Infof("[tokens] parse %s=%q failed: %v", direction, raw, err)
 		return
 	}
-	metrics.ObserveTokens(provider, model, direction, n)
+	metrics.ObserveTokensForMember(provider, model, direction, n, member)
 }
 
 // recordCacheTokenDirection mirrors recordTokenDirection but feeds the

@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	stdtime "time"
 
+	libtime "github.com/bborbe/time"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -300,6 +302,82 @@ var _ = Describe("ModelRouter upstream pool member index in [req] line", func() 
 			))
 			Expect(reqLine).NotTo(ContainSubstring("upstream="))
 			Expect(reqLine).NotTo(ContainSubstring("http://"))
+		})
+
+		It("attributes output tokens to the serving upstream member in the slot-load view", func() {
+			clock := libtime.NewCurrentDateTime()
+			clock.SetNow(
+				libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 0, 0, 0, stdtime.UTC)),
+			)
+			tracker := handler.NewSlotLoadTracker(
+				clock,
+				map[string][]func() int{
+					"seibert-pool": {func() int { return 1 }, func() int { return 0 }},
+				},
+				map[string][]func() int{"seibert-pool": {nil, nil}},
+				map[string]func() float64{"seibert-pool": func() float64 { return 2 }},
+				map[string][]handler.SlotTargetSpec{
+					"seibert-pool": {{Cap: 1}, {Cap: 1}},
+				},
+			)
+			metrics := handler.NewMetrics(nil, clock)
+			metrics.SetSlotLoad(tracker)
+			usageHandler := func() http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(
+						`{"id":"msg_01","usage":{"input_tokens":1,"output_tokens":100}}`,
+					))
+				})
+			}
+			loadA, loadB := 1, 0
+			members := []handler.UpstreamMember{
+				{
+					Upstream: "https://pool-a",
+					Handler:  usageHandler(),
+					Weight:   1,
+					InFlight: func() int { return loadA },
+				},
+				{
+					Upstream: "https://pool-b",
+					Handler:  usageHandler(),
+					Weight:   1,
+					InFlight: func() int { return loadB },
+				},
+			}
+			mux = handler.NewModelRouter(
+				poolRoutes(members),
+				"default-fallback",
+				fallback,
+				nil,
+				alwaysSample,
+				metrics,
+				clock,
+			)
+			// First request: member 0 is loaded, so least-loaded picks member 1.
+			mux.ServeHTTP(rec, post(`{"model":"deepseek-v4-flash"}`))
+			Expect(rec.Body.String()).To(ContainSubstring("output_tokens"))
+			// Second request: member 1 is loaded now, so least-loaded picks member 0.
+			loadA, loadB = 0, 1
+			rec = httptest.NewRecorder()
+			mux.ServeHTTP(rec, post(`{"model":"deepseek-v4-flash"}`))
+			Expect(rec.Body.String()).To(ContainSubstring("output_tokens"))
+
+			clock.SetNow(
+				libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 1, 0, 0, stdtime.UTC)),
+			)
+			snapshot := tracker.Snapshot()
+			Expect(snapshot.Providers).To(HaveLen(1))
+			load := snapshot.Providers[0]
+			Expect(load.Targets).To(HaveLen(2))
+			Expect(load.Targets[0].OutputTokensPerSecond).To(
+				BeNumerically("~", 100.0/60.0, 1e-9),
+			)
+			Expect(load.Targets[1].OutputTokensPerSecond).To(
+				BeNumerically("~", 100.0/60.0, 1e-9),
+			)
+			Expect(load.OutputTokensPerSecond).To(BeNumerically("~", 200.0/60.0, 1e-9))
 		})
 	})
 })

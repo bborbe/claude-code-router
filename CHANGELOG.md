@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: show per-target rows on the live slot-load page — `GET /api/slots` now includes a `targets` list (member index, eligibility label, dispatched, limit, queued, output tok/s) for providers with more than one upstream, fed by the per-member dispatched/queued closures and output-token attribution from the selected upstream member index; single-target providers stay one row, and labels never expose upstream URLs or tokens
+
 ## v0.67.1
 
 - fix: key-pinned routing (`allowedApiKeys`) claims a request only when the requested model is served by the pinned provider — matches its `models:` globs after global alias resolution (raw name when `ignoreGlobalAliases: true`) or is a key in its provider-level `aliases:` — otherwise the request falls through to the model-glob walk, so a `cc-private-sa` session requesting `claude-fable-5-2` with no alias reaches `anthropic-subscription` instead of 404ing on the vLLM proxy

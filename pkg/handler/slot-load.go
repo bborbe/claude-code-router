@@ -96,6 +96,14 @@ func ComputeSlotVerdict(in SlotVerdictInput) api.SlotVerdict {
 	return api.SlotVerdictGood
 }
 
+// SlotTargetSpec is one upstream pool member's static description for the
+// live slot-load page: its non-secret eligibility label and its concurrency
+// cap (0 or negative means uncapped).
+type SlotTargetSpec struct {
+	Label string
+	Cap   int
+}
+
 // SlotLoadTracker keeps the in-process state the live slot-load page reads:
 // the live dispatched/queued/limit closures from the request path, plus a
 // rolling 5-minute ring of the per-provider 429 count, request count, output
@@ -104,15 +112,28 @@ func ComputeSlotVerdict(in SlotVerdictInput) api.SlotVerdict {
 // ObserveTokens and the concurrency limiter's queue-wait observer), so the
 // numbers come from the same events that feed the Prometheus series.
 //
+// The per-target view reads the same dispatched/queued closures indexed by
+// member, the static SlotTargetSpec list, and a per-member output-token ring
+// fed by RecordTargetOutputTokens.
+//
 // It is safe for concurrent use.
 type SlotLoadTracker struct {
-	mu         sync.Mutex
-	clock      libtime.CurrentDateTimeGetter
-	startedAt  int64
-	dispatched map[string][]func() int
-	queued     map[string][]func() int
-	limits     map[string]func() float64
-	windows    map[string]*slotLoadWindow
+	mu            sync.Mutex
+	clock         libtime.CurrentDateTimeGetter
+	startedAt     int64
+	dispatched    map[string][]func() int
+	queued        map[string][]func() int
+	limits        map[string]func() float64
+	targets       map[string][]SlotTargetSpec
+	windows       map[string]*slotLoadWindow
+	targetWindows map[slotTargetKey]*slotLoadWindow
+}
+
+// slotTargetKey identifies one provider's upstream pool member in the
+// per-target token ring.
+type slotTargetKey struct {
+	provider string
+	index    int
 }
 
 // slotLoadWindow is one provider's ring of time buckets.
@@ -140,14 +161,20 @@ func NewSlotLoadTracker(
 	dispatched map[string][]func() int,
 	queued map[string][]func() int,
 	limits map[string]func() float64,
+	targets map[string][]SlotTargetSpec,
 ) *SlotLoadTracker {
+	if targets == nil {
+		targets = map[string][]SlotTargetSpec{}
+	}
 	return &SlotLoadTracker{
-		clock:      clock,
-		startedAt:  clock.Now().Unix(),
-		dispatched: dispatched,
-		queued:     queued,
-		limits:     limits,
-		windows:    make(map[string]*slotLoadWindow),
+		clock:         clock,
+		startedAt:     clock.Now().Unix(),
+		dispatched:    dispatched,
+		queued:        queued,
+		limits:        limits,
+		targets:       targets,
+		windows:       make(map[string]*slotLoadWindow),
+		targetWindows: make(map[slotTargetKey]*slotLoadWindow),
 	}
 }
 
@@ -185,6 +212,27 @@ func (t *SlotLoadTracker) RecordOutputTokens(provider string, count int) {
 	t.bucketLocked(provider).outputTokens += int64(count)
 }
 
+// RecordTargetOutputTokens records count output tokens observed for the
+// provider's upstream pool member at index. It feeds both the provider's
+// total and the member's own rolling window, so the provider total always
+// includes the member's tokens. Non-positive counts are ignored.
+func (t *SlotLoadTracker) RecordTargetOutputTokens(provider string, index int, count int) {
+	if count <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	nowUnix := t.clock.Now().Unix()
+	t.bucketLocked(provider).outputTokens += int64(count)
+	key := slotTargetKey{provider: provider, index: index}
+	w := t.targetWindows[key]
+	if w == nil {
+		w = &slotLoadWindow{}
+		t.targetWindows[key] = w
+	}
+	bucketAt(w, nowUnix).outputTokens += int64(count)
+}
+
 // bucketLocked returns provider's bucket for the current time slot, creating
 // and resetting it when it rolls over. Caller must hold t.mu.
 func (t *SlotLoadTracker) bucketLocked(provider string) *slotLoadBucket {
@@ -193,7 +241,13 @@ func (t *SlotLoadTracker) bucketLocked(provider string) *slotLoadBucket {
 		w = &slotLoadWindow{}
 		t.windows[provider] = w
 	}
-	epoch := t.clock.Now().Unix() / slotLoadBucketSeconds
+	return bucketAt(w, t.clock.Now().Unix())
+}
+
+// bucketAt returns w's bucket for the time slot containing nowUnix, creating
+// and resetting it when it rolls over.
+func bucketAt(w *slotLoadWindow, nowUnix int64) *slotLoadBucket {
+	epoch := nowUnix / slotLoadBucketSeconds
 	b := &w.buckets[epoch%slotLoadBucketCount]
 	if b.epoch != epoch {
 		b.epoch = epoch
@@ -289,9 +343,86 @@ func (t *SlotLoadTracker) Snapshot() api.SlotLoadSnapshot {
 				load.Utilization = &utilization
 			}
 		}
+		if specs := t.targets[provider]; len(specs) > 1 {
+			load.Targets = t.targetLoadsLocked(
+				provider,
+				specs,
+				windowStart,
+				currentEpoch,
+				covered,
+			)
+		}
 		snapshot.Providers = append(snapshot.Providers, load)
 	}
 	return snapshot
+}
+
+// targetLoadsLocked builds the per-member rows for a multi-target provider.
+// Each member reads its own dispatched/queued closure by index and its own
+// output-token ring; the static SlotTargetSpec supplies the label and cap.
+// Caller must hold t.mu.
+func (t *SlotLoadTracker) targetLoadsLocked(
+	provider string,
+	specs []SlotTargetSpec,
+	windowStart int64,
+	currentEpoch int64,
+	covered int64,
+) []api.SlotTargetLoad {
+	targets := make([]api.SlotTargetLoad, 0, len(specs))
+	for i, spec := range specs {
+		target := api.SlotTargetLoad{
+			Index:      i,
+			Label:      spec.Label,
+			Dispatched: counterAt(t.dispatched[provider], i),
+			Queued:     counterAt(t.queued[provider], i),
+			OutputTokensPerSecond: t.targetTokensPerSecondLocked(
+				provider,
+				i,
+				windowStart,
+				currentEpoch,
+				covered,
+			),
+		}
+		if spec.Cap > 0 {
+			limit := float64(spec.Cap)
+			target.Limit = &limit
+		}
+		targets = append(targets, target)
+	}
+	return targets
+}
+
+// counterAt returns the i-th closure's value, or 0 when the index is out of
+// range or the closure is nil (an uncapped member).
+func counterAt(fns []func() int, i int) int {
+	if i < len(fns) && fns[i] != nil {
+		return fns[i]()
+	}
+	return 0
+}
+
+// targetTokensPerSecondLocked averages member index's output tokens over the
+// covered part of the rolling window. Caller must hold t.mu.
+func (t *SlotLoadTracker) targetTokensPerSecondLocked(
+	provider string,
+	index int,
+	windowStart int64,
+	currentEpoch int64,
+	covered int64,
+) float64 {
+	w := t.targetWindows[slotTargetKey{provider: provider, index: index}]
+	if w == nil {
+		return 0
+	}
+	var outputTokens int64
+	for i := range w.buckets {
+		b := &w.buckets[i]
+		if b.epoch < windowStart || b.epoch > currentEpoch {
+			continue
+		}
+		outputTokens += b.outputTokens
+	}
+	return float64(outputTokens) / float64(covered)
 }
 
 // providerNamesLocked returns the sorted union of provider names across the
@@ -305,6 +436,9 @@ func (t *SlotLoadTracker) providerNamesLocked() []string {
 		seen[provider] = struct{}{}
 	}
 	for provider := range t.queued {
+		seen[provider] = struct{}{}
+	}
+	for provider := range t.targets {
 		seen[provider] = struct{}{}
 	}
 	for provider := range t.windows {

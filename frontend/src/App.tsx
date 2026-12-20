@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
-import type { SlotLoadSnapshot, SlotProviderLoad } from "./types";
+import type { SlotLoadSnapshot } from "./types";
 import { fetchSlots } from "./api";
 
 // The page refreshes every 1.5 s: fast enough to watch slot load change,
 // while staying far below Prometheus's 15-60 s scrape/push lag.
 const POLL_MS = 1500;
 
-function fmtLimit(p: SlotProviderLoad): string {
-  return p.limit === null || p.limit === undefined ? "∞" : String(p.limit);
+function fmtLimit(limit: number | null | undefined): string {
+  return limit === null || limit === undefined ? "∞" : String(limit);
 }
 
 function fmtPct(v: number): string {
@@ -75,21 +75,44 @@ export default function App() {
           </tr>
         </thead>
         <tbody>
-          {(snapshot?.providers ?? []).map((p) => (
-            <tr key={p.provider}>
-              <td>{p.provider}</td>
-              <td>
-                {p.dispatched} / {fmtLimit(p)}
-              </td>
-              <td>{p.queued}</td>
-              <td>{fmtWait(p.queue_wait_p95_seconds)}</td>
-              <td>
-                {p.rejected_5m} ({fmtPct(p.rejection_rate)})
-              </td>
-              <td>{p.output_tokens_per_second.toFixed(0)}</td>
-              <td className={`verdict ${p.verdict}`}>{p.verdict}</td>
-            </tr>
-          ))}
+          {(snapshot?.providers ?? []).flatMap((p) => {
+            const rows = [
+              <tr key={p.provider}>
+                <td>{p.provider}</td>
+                <td>
+                  {p.dispatched} / {fmtLimit(p.limit)}
+                </td>
+                <td>{p.queued}</td>
+                <td>{fmtWait(p.queue_wait_p95_seconds)}</td>
+                <td>
+                  {p.rejected_5m} ({fmtPct(p.rejection_rate)})
+                </td>
+                <td>{p.output_tokens_per_second.toFixed(0)}</td>
+                <td className={`verdict ${p.verdict}`}>{p.verdict}</td>
+              </tr>,
+            ];
+            if (p.targets !== undefined && p.targets.length > 1) {
+              for (const t of p.targets) {
+                rows.push(
+                  <tr key={`${p.provider}-target-${t.index}`} className="target">
+                    <td>
+                      #{t.index}
+                      {t.label ? ` ${t.label}` : ""}
+                    </td>
+                    <td>
+                      {t.dispatched} / {fmtLimit(t.limit)}
+                    </td>
+                    <td>{t.queued}</td>
+                    <td>—</td>
+                    <td>—</td>
+                    <td>{t.output_tokens_per_second.toFixed(0)}</td>
+                    <td>—</td>
+                  </tr>,
+                );
+              }
+            }
+            return rows;
+          })}
         </tbody>
       </table>
     </main>

@@ -22,8 +22,26 @@ export const SlotVerdictGood: SlotVerdict = "good";
  */
 export const SlotVerdictTooHigh: SlotVerdict = "too_high";
 /**
+ * SlotTargetLoad is one upstream pool member's row under its provider in
+ * the /api/slots JSON response. Index is the member's zero-based position
+ * in the provider's configured upstreams list; Label is a short,
+ * non-secret eligibility tag (day, night, weekend, weekday, a raw window
+ * or weekday list) and is omitted when the member is always eligible.
+ * Limit is null when the member is uncapped.
+ */
+export interface SlotTargetLoad {
+  index: number /* int */;
+  label?: string;
+  dispatched: number /* int */;
+  limit?: number /* float64 */;
+  queued: number /* int */;
+  output_tokens_per_second: number /* float64 */;
+}
+/**
  * SlotProviderLoad is one provider's row in the /api/slots JSON response.
  * Limit and Utilization are null when the provider is uncapped (+Inf).
+ * Targets carries one entry per upstream pool member for multi-target
+ * providers and is omitted for single-target providers.
  */
 export interface SlotProviderLoad {
   provider: string;
@@ -37,6 +55,7 @@ export interface SlotProviderLoad {
   rejection_rate: number /* float64 */;
   output_tokens_per_second: number /* float64 */;
   verdict: SlotVerdict;
+  targets?: SlotTargetLoad[];
 }
 /**
  * SlotLoadSnapshot is the /api/slots JSON response: the live per-provider
