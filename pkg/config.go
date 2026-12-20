@@ -226,6 +226,14 @@ type Provider struct {
 	// capped provider (MaxConcurrentRequests > 0); absent, 0, or negative
 	// resolves to the 30s default at wiring.
 	MaxConcurrentWaitSeconds int `yaml:"maxConcurrentWaitSeconds,omitempty"`
+	// StickySessions, when false, disables session pinning for this
+	// provider's upstream pool: every request goes to the least-utilized
+	// eligible member by current in-flight/cap, and a 429 from one member
+	// is retried on another untried eligible member before the 429 is
+	// returned to the client. Absent or true keeps session pinning.
+	// Co-located pools (all members share the same upstream URL) always
+	// spread by utilization regardless of this flag.
+	StickySessions *bool `yaml:"stickySessions,omitempty"`
 	// Upstreams is the pool of servers this provider routes to. When
 	// present it wins over the legacy single Upstream field; validation
 	// rejects a provider that sets both. Absent, the legacy form is
@@ -802,6 +810,13 @@ func (p Provider) validateType(ctx context.Context, name string) error {
 // there; the fallback keeps programmatically-built configs (tests and
 // direct CreateRouterFromConfig callers that bypass Load) working with
 // the legacy single-upstream form.
+// StickySessionsEnabled reports whether session pinning is enabled for this
+// provider: true when stickySessions is absent or true, false only when
+// explicitly set to false.
+func (p Provider) StickySessionsEnabled() bool {
+	return p.StickySessions == nil || *p.StickySessions
+}
+
 func (p Provider) UpstreamList() []Upstream {
 	if len(p.Upstreams) > 0 {
 		return p.Upstreams

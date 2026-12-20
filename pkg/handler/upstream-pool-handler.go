@@ -5,8 +5,10 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"hash/fnv"
+	"io"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -131,15 +133,32 @@ func NewUpstreamPoolHandlerWithSampler(
 	members []UpstreamMember,
 	sampler liblog.Sampler,
 ) http.Handler {
+	return NewUpstreamPoolHandlerWithOptions(ctx, members, sampler, false)
+}
+
+// NewUpstreamPoolHandlerWithOptions is NewUpstreamPoolHandlerWithSampler
+// with the provider-level scheduling options: disableStickySessions turns
+// off session pinning for this pool (every request goes to the
+// least-utilized eligible member, even when members point at distinct
+// upstream URLs). A 429 from one member is retried on another untried
+// eligible member; only when every eligible member has answered 429 is the
+// 429 returned to the client.
+func NewUpstreamPoolHandlerWithOptions(
+	ctx context.Context,
+	members []UpstreamMember,
+	sampler liblog.Sampler,
+	disableStickySessions bool,
+) http.Handler {
 	windowed := false
 	for _, m := range members {
 		select {
 		case <-ctx.Done():
 			return &upstreamPoolHandler{
-				members:   members,
-				windowed:  windowed,
-				sampler:   sampler,
-				colocated: colocatedPool(members),
+				members:       members,
+				windowed:      windowed,
+				sampler:       sampler,
+				colocated:     colocatedPool(members),
+				disableSticky: disableStickySessions,
 			}
 		default:
 		}
@@ -148,10 +167,11 @@ func NewUpstreamPoolHandlerWithSampler(
 		}
 	}
 	return &upstreamPoolHandler{
-		members:   members,
-		windowed:  windowed,
-		sampler:   sampler,
-		colocated: colocatedPool(members),
+		members:       members,
+		windowed:      windowed,
+		sampler:       sampler,
+		colocated:     colocatedPool(members),
+		disableSticky: disableStickySessions,
 	}
 }
 
@@ -183,6 +203,10 @@ type upstreamPoolHandler struct {
 	// a pool spreads requests by current utilization instead of session
 	// pinning (see colocatedPool).
 	colocated bool
+	// disableSticky turns off session pinning for this pool even when its
+	// members point at distinct upstream URLs (provider stickySessions:
+	// false).
+	disableSticky bool
 	// sampler gates the V(3) [route] detail lines (silent at the production
 	// default V(2)) so a bumped verbosity does not log two lines per request.
 	sampler liblog.Sampler
@@ -193,6 +217,9 @@ type upstreamPoolHandler struct {
 
 func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sessionID := SessionIDFromContext(r.Context())
+	bodyBytes, bodyRead := bufferRequestBody(r)
+	tried := map[int]bool{}
+	retrying := false
 	for {
 		select {
 		case <-r.Context().Done():
@@ -201,43 +228,125 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		default:
 		}
-		eligible := p.eligibleIndices(r.Context())
-		memberIndex := p.selectMember(r.Context(), sessionID)
-		// Publish the selected member's zero-based index into the per-request
-		// slot the model router injected (spec 016), so the router's [req]
-		// line can log provider=<name>/<index>. A request this handler never
-		// sees (refused by an outer gate, or a test stub with no pool) leaves
-		// selected false, and the router logs `/-`. A re-selected request
-		// overwrites it with the member that finally served it.
-		if slot := UpstreamIndexSlotFromContext(r.Context()); slot != nil {
-			slot.index = memberIndex
-			slot.selected = true
+		memberIndex, ok := p.nextMember(r.Context(), sessionID, retrying, tried)
+		if !ok {
+			return
 		}
+		p.publishMemberIndex(r.Context(), memberIndex)
 		member := p.members[memberIndex]
-		if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
-			glog.V(3).Infof("[route] session=%s upstream=%s", sessionID, member.Upstream)
+		p.logRoute(sessionID, member.Upstream)
+		cw := newRetryCaptureWriter(w)
+		req := attemptRequest(r, bodyBytes, bodyRead)
+		if p.dispatchMember(r.Context(), member, req, cw) {
+			p.logReselect(sessionID, member.Upstream)
+			continue
 		}
-		if !p.windowed {
-			member.Handler.ServeHTTP(w, r)
-			return
+		if cw.isTooManyRequests() {
+			tried[memberIndex] = true
+			retrying = true
+			if _, ok := p.leastLoadedExcluding(r.Context(), tried); !ok {
+				cw.flush(w)
+				return
+			}
+			continue
 		}
-		signal := &reselectSignal{
-			stale: func() bool {
-				return !slices.Equal(p.eligibleIndices(r.Context()), eligible)
-			},
-		}
-		member.Handler.ServeHTTP(w, r.WithContext(withReselect(r.Context(), signal)))
-		if !signal.Bounced() {
-			return
-		}
-		if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
-			glog.V(3).Infof(
-				"[route] session=%s upstream=%s eligible set changed while queued, selecting again",
-				sessionID,
-				member.Upstream,
-			)
-		}
+		cw.flush(w)
+		return
 	}
+}
+
+// bufferRequestBody reads the request body once so a 429 retry on another
+// member can replay it. A read error keeps the partial body readable for a
+// single attempt and reports bodyRead=false.
+func bufferRequestBody(r *http.Request) ([]byte, bool) {
+	if r.Body == nil {
+		return nil, false
+	}
+	b, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		return nil, false
+	}
+	return b, true
+}
+
+// attemptRequest returns a request with a replayable body when the body was
+// buffered, else the original request.
+func attemptRequest(r *http.Request, bodyBytes []byte, bodyRead bool) *http.Request {
+	if !bodyRead {
+		return r
+	}
+	req := r.Clone(r.Context())
+	req.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	req.ContentLength = int64(len(bodyBytes))
+	return req
+}
+
+// nextMember returns the member index for the next attempt: the normal
+// selection for the first attempt, or the least-utilized untried eligible
+// member when retrying after a 429.
+func (p *upstreamPoolHandler) nextMember(
+	ctx context.Context,
+	sessionID string,
+	retrying bool,
+	tried map[int]bool,
+) (int, bool) {
+	if retrying {
+		return p.leastLoadedExcluding(ctx, tried)
+	}
+	return p.selectMember(ctx, sessionID), true
+}
+
+// publishMemberIndex writes the selected member's zero-based index into the
+// per-request slot the model router injected (spec 016), so the router's
+// [req] line can log provider=<name>/<index>. A request this handler never
+// sees (refused by an outer gate, or a test stub with no pool) leaves
+// selected false, and the router logs `/-`. A re-selected request
+// overwrites it with the member that finally served it.
+func (p *upstreamPoolHandler) publishMemberIndex(ctx context.Context, memberIndex int) {
+	if slot := UpstreamIndexSlotFromContext(ctx); slot != nil {
+		slot.index = memberIndex
+		slot.selected = true
+	}
+}
+
+func (p *upstreamPoolHandler) logRoute(sessionID, upstream string) {
+	if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
+		glog.V(3).Infof("[route] session=%s upstream=%s", sessionID, upstream)
+	}
+}
+
+func (p *upstreamPoolHandler) logReselect(sessionID, upstream string) {
+	if bool(glog.V(3)) && (p.sampler == nil || p.sampler.IsSample()) {
+		glog.V(3).Infof(
+			"[route] session=%s upstream=%s eligible set changed while queued, selecting again",
+			sessionID,
+			upstream,
+		)
+	}
+}
+
+// dispatchMember forwards req to member; it reports true when a queued
+// request was bounced because the eligible set changed (windowed pools).
+func (p *upstreamPoolHandler) dispatchMember(
+	ctx context.Context,
+	member UpstreamMember,
+	req *http.Request,
+	w http.ResponseWriter,
+) bool {
+	if !p.windowed {
+		member.Handler.ServeHTTP(w, req)
+		return false
+	}
+	eligible := p.eligibleIndices(ctx)
+	signal := &reselectSignal{
+		stale: func() bool {
+			return !slices.Equal(p.eligibleIndices(ctx), eligible)
+		},
+	}
+	member.Handler.ServeHTTP(w, req.WithContext(withReselect(ctx, signal)))
+	return signal.Bounced()
 }
 
 // selectMember returns the index of the member that serves a request: the
@@ -254,7 +363,7 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 // a free slot (or no Free func is wired) the pinned member is returned and
 // its own limiter queues as before.
 func (p *upstreamPoolHandler) selectMember(ctx context.Context, sessionID string) int {
-	if sessionID != "" && !p.colocated {
+	if sessionID != "" && !p.colocated && !p.disableSticky {
 		pinned := p.pinSlot(ctx, sessionID)
 		if p.saturated(pinned) {
 			if target, ok := p.spillTarget(ctx, pinned); ok {
@@ -439,6 +548,32 @@ func (p *upstreamPoolHandler) leastLoaded(ctx context.Context) int {
 	if len(idx) == 0 {
 		return 0
 	}
+	return p.leastLoadedAmong(ctx, idx)
+}
+
+// leastLoadedExcluding returns the least-utilized eligible member whose
+// index is not in excluded, with round-robin tie-breaking. ok is false when
+// every eligible member is excluded (all have already answered 429).
+func (p *upstreamPoolHandler) leastLoadedExcluding(
+	ctx context.Context,
+	excluded map[int]bool,
+) (int, bool) {
+	eligible := p.eligibleIndices(ctx)
+	idx := make([]int, 0, len(eligible))
+	for _, mi := range eligible {
+		if !excluded[mi] {
+			idx = append(idx, mi)
+		}
+	}
+	if len(idx) == 0 {
+		return 0, false
+	}
+	return p.leastLoadedAmong(ctx, idx), true
+}
+
+// leastLoadedAmong returns the least-utilized member among idx (a non-empty
+// list of eligible member indices), breaking ties round-robin.
+func (p *upstreamPoolHandler) leastLoadedAmong(ctx context.Context, idx []int) int {
 	nums := make([]int, len(idx))
 	dens := make([]int, len(idx))
 	for i, mi := range idx {
@@ -484,3 +619,81 @@ func (p *upstreamPoolHandler) inFlight(i int) int {
 	}
 	return 0
 }
+
+// retryCaptureWriter buffers a 429 response so the pool handler can retry
+// the request on another member instead of returning the 429 to the client.
+// Every non-429 response is passed through to the underlying writer as it
+// is written, preserving streaming. Unwrap exposes the underlying writer to
+// http.NewResponseController (Flusher/Hijacker).
+type retryCaptureWriter struct {
+	underlying http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	passed     bool
+	wrote      bool
+}
+
+func newRetryCaptureWriter(w http.ResponseWriter) *retryCaptureWriter {
+	return &retryCaptureWriter{underlying: w, header: make(http.Header)}
+}
+
+func (c *retryCaptureWriter) Header() http.Header { return c.header }
+
+func (c *retryCaptureWriter) WriteHeader(status int) {
+	if c.wrote {
+		return
+	}
+	c.wrote = true
+	c.status = status
+	if status != http.StatusTooManyRequests {
+		c.passThrough()
+		c.underlying.WriteHeader(status)
+	}
+}
+
+func (c *retryCaptureWriter) Write(p []byte) (int, error) {
+	if !c.wrote {
+		c.WriteHeader(http.StatusOK)
+	}
+	if c.passed {
+		return c.underlying.Write(p)
+	}
+	return c.body.Write(p)
+}
+
+func (c *retryCaptureWriter) passThrough() {
+	c.passed = true
+	dst := c.underlying.Header()
+	for k := range dst {
+		dst.Del(k)
+	}
+	for k, vs := range c.header {
+		for _, v := range vs {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func (c *retryCaptureWriter) isTooManyRequests() bool {
+	return c.wrote && c.status == http.StatusTooManyRequests
+}
+
+// flush writes the final response to the underlying writer. A passed-through
+// response was already written; a buffered 429 is written now.
+func (c *retryCaptureWriter) flush(w http.ResponseWriter) {
+	if c.passed {
+		return
+	}
+	if !c.wrote {
+		c.WriteHeader(http.StatusOK)
+		return
+	}
+	c.passThrough()
+	w.WriteHeader(c.status)
+	// #nosec G705 -- upstream response body is proxied verbatim, not rendered as HTML.
+	_, _ = w.Write(c.body.Bytes())
+}
+
+// Unwrap exposes the underlying writer to http.NewResponseController.
+func (c *retryCaptureWriter) Unwrap() http.ResponseWriter { return c.underlying }

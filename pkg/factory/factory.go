@@ -403,7 +403,7 @@ func CreateRouterFromConfig(
 			o.currentDateTime.Now,
 			metrics.ColdPrefillBudgetTokens,
 		)
-		providerHandler := handler.NewUpstreamPoolHandler(ctx, members)
+		providerHandler := newProviderPoolHandler(ctx, members, prov)
 		// The cold-start admission gate wraps the provider's pool handler
 		// (spec 019), wired to the backpressure controller (spec 020), and
 		// sits INSIDE the throttle gate and the breaker — the innermost gate
@@ -545,6 +545,22 @@ func CreateRouterFromConfig(
 // read (spec 013): caps[i] is upstream i's MaxConcurrentRequests, inflights[i]
 // its live in-flight counter and queueds[i] its count of requests blocked
 // waiting for a slot (both nil for an uncapped member). Each member is
+// newProviderPoolHandler builds a provider's upstream-pool handler with the
+// provider-level stickySessions option: stickySessions: false disables
+// session pinning for the pool and lets a 429 fail over to another member.
+func newProviderPoolHandler(
+	ctx context.Context,
+	members []handler.UpstreamMember,
+	prov pkg.Provider,
+) http.Handler {
+	return handler.NewUpstreamPoolHandlerWithOptions(
+		ctx,
+		members,
+		liblog.DefaultSamplerFactory.Sampler(),
+		!prov.StickySessionsEnabled(),
+	)
+}
+
 // wrapped by its own concurrency limiter and then, outermost, by the shared
 // per-host limiter for its upstream host (spec 019) — a request takes its host
 // slot before its member slot. hostLimiters is mutated in place: the first
