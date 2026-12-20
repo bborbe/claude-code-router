@@ -6,6 +6,9 @@ package handler_test
 
 import (
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -270,6 +273,64 @@ var _ = Describe("SlotLoadTracker per-target breakdown", func() {
 			load.Targets[2].OutputTokensPerSecond
 		Expect(sum).To(BeNumerically("~", load.OutputTokensPerSecond, 1e-9))
 		Expect(load.OutputTokensPerSecond).To(BeNumerically("~", 150, 1e-9))
+	})
+
+	It("reads per-member dispatched and queued from live member limiters", func() {
+		block := make(chan struct{})
+		blocked := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			<-block
+			w.WriteHeader(http.StatusOK)
+		})
+		waiter := libtime.NewWaiterDuration()
+		limiter0 := handler.NewConcurrencyLimiter(
+			blocked, "multi", 1, 5*stdtime.Second, waiter, nil, nil,
+		)
+		limiter1 := handler.NewConcurrencyLimiter(
+			blocked, "multi", 1, 5*stdtime.Second, waiter, nil, nil,
+		)
+		counters := func(h http.Handler) (func() int, func() int) {
+			c := h.(interface {
+				InFlight() int
+				Queued() int
+			})
+			return c.InFlight, c.Queued
+		}
+		in0, q0 := counters(limiter0)
+		in1, q1 := counters(limiter1)
+		liveTracker := handler.NewSlotLoadTracker(
+			clock,
+			map[string][]func() int{"multi": {in0, in1}},
+			map[string][]func() int{"multi": {q0, q1}},
+			map[string]func() float64{"multi": func() float64 { return 2 }},
+			map[string][]handler.SlotTargetSpec{"multi": {{Cap: 1}, {Cap: 1}}},
+		)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			limiter0.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequest(http.MethodPost, "/", nil),
+			)
+		}()
+		Eventually(in0).Should(Equal(1))
+		go func() {
+			defer wg.Done()
+			limiter0.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequest(http.MethodPost, "/", nil),
+			)
+		}()
+		Eventually(q0).Should(Equal(1))
+
+		load := providerByName(liveTracker.Snapshot(), "multi")
+		Expect(load.Targets[0].Dispatched).To(Equal(1))
+		Expect(load.Targets[0].Queued).To(Equal(1))
+		Expect(load.Targets[1].Dispatched).To(Equal(0))
+		Expect(load.Targets[1].Queued).To(Equal(0))
+
+		close(block)
+		wg.Wait()
 	})
 
 	It("drops per-target observations older than the rolling window", func() {
