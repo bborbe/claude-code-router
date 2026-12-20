@@ -220,12 +220,13 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	// Buffer the request body only when a 429 retry is possible (more than
 	// one member in the pool); a single-member pool never retries.
 	var bodyBytes []byte
-	bodyRead := false
+	bodyReplayable := false
 	if len(p.members) > 1 {
-		bodyBytes, bodyRead = bufferRequestBody(r)
+		bodyBytes, bodyReplayable = bufferRequestBody(r)
 	}
 	tried := map[int]bool{}
 	retrying := false
+	var lastRetryable *retryCaptureWriter
 	for {
 		select {
 		case <-r.Context().Done():
@@ -236,18 +237,25 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		memberIndex, ok := p.nextMember(r.Context(), sessionID, retrying, tried)
 		if !ok {
+			// No untried eligible member remains (a bounce can remove the
+			// last one): return the last upstream 429 instead of an empty
+			// response.
+			if lastRetryable != nil {
+				lastRetryable.flush(w)
+			}
 			return
 		}
 		p.publishMemberIndex(r.Context(), memberIndex)
 		member := p.members[memberIndex]
 		p.logRoute(sessionID, member.Upstream)
 		cw := newRetryCaptureWriter(w)
-		req := attemptRequest(r, bodyBytes, bodyRead)
-		if p.dispatchMember(r.Context(), member, req, cw) {
+		req := attemptRequest(r, bodyBytes, bodyReplayable)
+		bounced := p.dispatchMember(r.Context(), member, req, cw)
+		if bounced {
 			p.logReselect(sessionID, member.Upstream)
-			continue
 		}
-		if cw.retryableTooManyRequests() {
+		if bodyReplayable && cw.retryableTooManyRequests() {
+			lastRetryable = cw
 			tried[memberIndex] = true
 			retrying = true
 			if _, ok := p.leastLoadedExcluding(r.Context(), tried); !ok {
@@ -256,17 +264,22 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 			continue
 		}
+		if bounced {
+			continue
+		}
 		cw.flush(w)
 		return
 	}
 }
 
 // bufferRequestBody reads the request body once so a 429 retry on another
-// member can replay it. A read error keeps the partial body readable for a
-// single attempt and reports bodyRead=false.
+// member can replay it. It reports replayable=false when the body could not
+// be read completely; the caller then does not retry, because a second
+// attempt would replay a partial body. The partial bytes stay readable for
+// the single attempt.
 func bufferRequestBody(r *http.Request) ([]byte, bool) {
 	if r.Body == nil {
-		return nil, false
+		return nil, true
 	}
 	b, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
@@ -279,8 +292,8 @@ func bufferRequestBody(r *http.Request) ([]byte, bool) {
 
 // attemptRequest returns a request with a replayable body when the body was
 // buffered, else the original request.
-func attemptRequest(r *http.Request, bodyBytes []byte, bodyRead bool) *http.Request {
-	if !bodyRead {
+func attemptRequest(r *http.Request, bodyBytes []byte, replayable bool) *http.Request {
+	if !replayable || r.Body == nil {
 		return r
 	}
 	req := r.Clone(r.Context())
@@ -671,10 +684,8 @@ func (c *retryCaptureWriter) Write(p []byte) (int, error) {
 func (c *retryCaptureWriter) passThrough() {
 	c.passed = true
 	dst := c.underlying.Header()
-	for k := range dst {
-		dst.Del(k)
-	}
 	for k, vs := range c.header {
+		dst.Del(k)
 		for _, v := range vs {
 			dst.Add(k, v)
 		}
@@ -695,14 +706,14 @@ func (c *retryCaptureWriter) retryableTooManyRequests() bool {
 // Flush implements http.Flusher for http.NewResponseController. A buffered
 // 429 is not flushed — flushing would commit its headers to the client
 // before the pool decides whether to retry. A passed-through response
-// flushes the underlying writer.
+// flushes the underlying writer through http.NewResponseController, which
+// unwraps the middleware chain instead of requiring it to implement
+// http.Flusher directly.
 func (c *retryCaptureWriter) Flush() {
 	if !c.passed {
 		return
 	}
-	if f, ok := c.underlying.(http.Flusher); ok {
-		f.Flush()
-	}
+	_ = http.NewResponseController(c.underlying).Flush()
 }
 
 // flush writes the final response to the underlying writer. A passed-through

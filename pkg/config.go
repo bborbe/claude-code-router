@@ -810,13 +810,6 @@ func (p Provider) validateType(ctx context.Context, name string) error {
 // there; the fallback keeps programmatically-built configs (tests and
 // direct CreateRouterFromConfig callers that bypass Load) working with
 // the legacy single-upstream form.
-// StickySessionsEnabled reports whether session pinning is enabled for this
-// provider: true when stickySessions is absent or true, false only when
-// explicitly set to false.
-func (p Provider) StickySessionsEnabled() bool {
-	return p.StickySessions == nil || *p.StickySessions
-}
-
 func (p Provider) UpstreamList() []Upstream {
 	if len(p.Upstreams) > 0 {
 		return p.Upstreams
@@ -830,6 +823,13 @@ func (p Provider) UpstreamList() []Upstream {
 		Window:                   p.Window,
 		Days:                     p.Days,
 	}}
+}
+
+// StickySessionsEnabled reports whether session pinning is enabled for this
+// provider: true when stickySessions is absent or true, false only when
+// explicitly set to false.
+func (p Provider) StickySessionsEnabled() bool {
+	return p.StickySessions == nil || *p.StickySessions
 }
 
 // EligibilityLabel returns a short, non-secret description of when the

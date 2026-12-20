@@ -6,8 +6,10 @@ package handler_test
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -15,6 +17,56 @@ import (
 
 	"github.com/bborbe/claude-code-router/pkg/handler"
 )
+
+// plainWriter hides http.Flusher from the pool's writer chain, like the
+// router's middleware wrappers do; ResponseController reaches the wrapped
+// writer through Unwrap.
+type plainWriter struct {
+	http.ResponseWriter
+}
+
+func (w *plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type echoHandler struct {
+	mu   sync.Mutex
+	body string
+}
+
+func (h *echoHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	h.mu.Lock()
+	h.body = string(b)
+	h.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(b)
+}
+
+func (h *echoHandler) received() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.body
+}
+
+type headerStatusHandler struct {
+	status int
+	body   string
+	key    string
+	val    string
+}
+
+func (h *headerStatusHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	if h.key != "" {
+		w.Header().Set(h.key, h.val)
+	}
+	w.WriteHeader(h.status)
+	_, _ = w.Write([]byte(h.body))
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func (errReader) Close() error { return nil }
 
 type statusHandler struct {
 	mu     sync.Mutex
@@ -161,7 +213,7 @@ var _ = Describe("UpstreamPoolHandler stickySessions and 429 failover", func() {
 	It("does not retry a router-local limiter 429 on another member", func() {
 		local := &statusHandler{
 			status: http.StatusTooManyRequests,
-			body:   `{"type":"error","error":{"type":"rate_limit_error","message":"too many concurrent requests, please retry"}}`,
+			body:   expected429Body,
 		}
 		b := &statusHandler{status: http.StatusOK, body: "b-ok"}
 		members := []handler.UpstreamMember{
@@ -240,5 +292,123 @@ var _ = Describe("UpstreamPoolHandler stickySessions and 429 failover", func() {
 		Expect(rec.Code).To(Equal(http.StatusInternalServerError))
 		Expect(rec.Body.String()).To(Equal("a-500"))
 		Expect(b.invocations()).To(Equal(0))
+	})
+
+	It("replays the request body identically on a 429 retry", func() {
+		a := &statusHandler{status: http.StatusTooManyRequests, body: "a-429"}
+		echo := &echoHandler{}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  a,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+			{
+				Upstream: "https://b",
+				Handler:  echo,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 1 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		req := httptest.NewRequest(
+			http.MethodPost,
+			"/v1/messages",
+			strings.NewReader("payload-123"),
+		)
+		req = req.WithContext(handler.ContextWithSessionID(req.Context(), "sess-0"))
+		rec := httptest.NewRecorder()
+		pool.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(Equal("payload-123"))
+		Expect(echo.received()).To(Equal("payload-123"))
+	})
+
+	It("returns the last 429 headers and body after every member answered 429", func() {
+		a := &headerStatusHandler{
+			status: http.StatusTooManyRequests,
+			body:   "a-429",
+			key:    "X-Upstream",
+			val:    "a",
+		}
+		b := &headerStatusHandler{
+			status: http.StatusTooManyRequests,
+			body:   "b-429",
+			key:    "X-Upstream",
+			val:    "b",
+		}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  a,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+			{
+				Upstream: "https://b",
+				Handler:  b,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 1 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		rec := httptest.NewRecorder()
+		pool.ServeHTTP(rec, pinnedRequest("sess-0"))
+		Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
+		Expect(rec.Header().Get("X-Upstream")).To(Equal("b"))
+		Expect(rec.Body.String()).To(Equal("b-429"))
+	})
+
+	It("does not retry when the request body could not be read completely", func() {
+		a := &statusHandler{status: http.StatusTooManyRequests, body: "a-429"}
+		b := &statusHandler{status: http.StatusOK, body: "b-ok"}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  a,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+			{
+				Upstream: "https://b",
+				Handler:  b,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 1 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		req := pinnedRequest("sess-0")
+		req.Body = errReader{}
+		rec := httptest.NewRecorder()
+		pool.ServeHTTP(rec, req)
+		Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
+		Expect(rec.Body.String()).To(Equal("a-429"))
+		Expect(b.invocations()).To(Equal(0))
+	})
+
+	It("flushes a streamed response through a wrapped writer chain", func() {
+		flushing := &flushHandler{status: http.StatusOK, body: "streamed"}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  flushing,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		rec := httptest.NewRecorder()
+		pool.ServeHTTP(&plainWriter{ResponseWriter: rec}, pinnedRequest("sess-0"))
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Body.String()).To(Equal("streamed"))
+		Expect(rec.Flushed).To(BeTrue())
 	})
 })

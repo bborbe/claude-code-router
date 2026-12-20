@@ -540,11 +540,6 @@ func CreateRouterFromConfig(
 	return mux, nil
 }
 
-// buildUpstreamMembers resolves one provider's upstreams into runtime pool
-// members plus the parallel cap, in-flight and queued slices the model pools
-// read (spec 013): caps[i] is upstream i's MaxConcurrentRequests, inflights[i]
-// its live in-flight counter and queueds[i] its count of requests blocked
-// waiting for a slot (both nil for an uncapped member). Each member is
 // newProviderPoolHandler builds a provider's upstream-pool handler with the
 // provider-level stickySessions option: stickySessions: false disables
 // session pinning for the pool and lets a 429 fail over to another member.
@@ -561,6 +556,11 @@ func newProviderPoolHandler(
 	)
 }
 
+// buildUpstreamMembers resolves one provider's upstreams into runtime pool
+// members plus the parallel cap, in-flight and queued slices the model pools
+// read (spec 013): caps[i] is upstream i's MaxConcurrentRequests, inflights[i]
+// its live in-flight counter and queueds[i] its count of requests blocked
+// waiting for a slot (both nil for an uncapped member). Each member is
 // wrapped by its own concurrency limiter and then, outermost, by the shared
 // per-host limiter for its upstream host (spec 019) — a request takes its host
 // slot before its member slot. hostLimiters is mutated in place: the first
