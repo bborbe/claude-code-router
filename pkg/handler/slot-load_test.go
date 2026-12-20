@@ -289,10 +289,11 @@ var _ = Describe("SlotLoadTracker per-target breakdown", func() {
 			blocked, "multi", 1, 5*stdtime.Second, waiter, nil, nil,
 		)
 		counters := func(h http.Handler) (func() int, func() int) {
-			c := h.(interface {
+			c, ok := h.(interface {
 				InFlight() int
 				Queued() int
 			})
+			Expect(ok).To(BeTrue())
 			return c.InFlight, c.Queued
 		}
 		in0, q0 := counters(limiter0)
