@@ -542,7 +542,8 @@ func CreateRouterFromConfig(
 
 // newProviderPoolHandler builds a provider's upstream-pool handler with the
 // provider-level stickySessions option: stickySessions: false disables
-// session pinning for the pool and lets a 429 fail over to another member.
+// session pinning for the pool. Upstream 429 failover applies to every
+// multi-member pool regardless of this setting.
 func newProviderPoolHandler(
 	ctx context.Context,
 	members []handler.UpstreamMember,

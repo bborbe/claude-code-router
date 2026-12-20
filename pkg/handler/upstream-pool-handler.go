@@ -663,6 +663,15 @@ func (c *retryCaptureWriter) WriteHeader(status int) {
 	if c.wrote {
 		return
 	}
+	// An interim 1xx response (103 Early Hints, 100 Continue, ...) is not the
+	// final response: forward it immediately without latching, so the final
+	// status, headers and 429 failover still work. 101 Switching Protocols is
+	// final for HTTP/1.1 and takes the normal path.
+	if status >= 100 && status <= 199 && status != http.StatusSwitchingProtocols {
+		c.copyHeader()
+		c.underlying.WriteHeader(status)
+		return
+	}
 	c.wrote = true
 	c.status = status
 	if status != http.StatusTooManyRequests {
@@ -683,6 +692,12 @@ func (c *retryCaptureWriter) Write(p []byte) (int, error) {
 
 func (c *retryCaptureWriter) passThrough() {
 	c.passed = true
+	c.copyHeader()
+}
+
+// copyHeader copies the handler's headers onto the underlying writer without
+// clearing headers an outer middleware set there.
+func (c *retryCaptureWriter) copyHeader() {
 	dst := c.underlying.Header()
 	for k, vs := range c.header {
 		dst.Del(k)

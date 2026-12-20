@@ -5,6 +5,7 @@
 package handler_test
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -67,6 +68,44 @@ type errReader struct{}
 func (errReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func (errReader) Close() error { return nil }
+
+type hintsHandler struct {
+	status int
+	body   string
+}
+
+func (h *hintsHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusEarlyHints)
+	w.WriteHeader(h.status)
+	_, _ = w.Write([]byte(h.body))
+}
+
+type recordingWriter struct {
+	mu       sync.Mutex
+	header   http.Header
+	statuses []int
+	body     bytes.Buffer
+}
+
+func (w *recordingWriter) Header() http.Header { return w.header }
+
+func (w *recordingWriter) WriteHeader(code int) {
+	w.mu.Lock()
+	w.statuses = append(w.statuses, code)
+	w.mu.Unlock()
+}
+
+func (w *recordingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.Write(p)
+}
+
+func (w *recordingWriter) recordedStatuses() []int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]int(nil), w.statuses...)
+}
 
 type statusHandler struct {
 	mu     sync.Mutex
@@ -391,6 +430,50 @@ var _ = Describe("UpstreamPoolHandler stickySessions and 429 failover", func() {
 		Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
 		Expect(rec.Body.String()).To(Equal("a-429"))
 		Expect(b.invocations()).To(Equal(0))
+	})
+
+	It("forwards an interim 1xx response and still retries a following 429", func() {
+		hints := &hintsHandler{status: http.StatusTooManyRequests, body: "a-429"}
+		b := &statusHandler{status: http.StatusOK, body: "b-ok"}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  hints,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+			{
+				Upstream: "https://b",
+				Handler:  b,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 1 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		rw := &recordingWriter{header: make(http.Header)}
+		pool.ServeHTTP(rw, pinnedRequest("sess-0"))
+		Expect(rw.recordedStatuses()).To(Equal([]int{http.StatusEarlyHints, http.StatusOK}))
+		Expect(rw.body.String()).To(Equal("b-ok"))
+	})
+
+	It("forwards an interim 1xx response and the final 200", func() {
+		hints := &hintsHandler{status: http.StatusOK, body: "ok"}
+		members := []handler.UpstreamMember{
+			{
+				Upstream: "https://a",
+				Handler:  hints,
+				Weight:   1,
+				Cap:      8,
+				InFlight: func() int { return 0 },
+			},
+		}
+		pool := handler.NewUpstreamPoolHandlerWithOptions(context.Background(), members, nil, true)
+		rw := &recordingWriter{header: make(http.Header)}
+		pool.ServeHTTP(rw, pinnedRequest("sess-0"))
+		Expect(rw.recordedStatuses()).To(Equal([]int{http.StatusEarlyHints, http.StatusOK}))
+		Expect(rw.body.String()).To(Equal("ok"))
 	})
 
 	It("flushes a streamed response through a wrapped writer chain", func() {

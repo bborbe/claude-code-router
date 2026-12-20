@@ -228,11 +228,11 @@ type Provider struct {
 	MaxConcurrentWaitSeconds int `yaml:"maxConcurrentWaitSeconds,omitempty"`
 	// StickySessions, when false, disables session pinning for this
 	// provider's upstream pool: every request goes to the least-utilized
-	// eligible member by current in-flight/cap, and a 429 from one member
-	// is retried on another untried eligible member before the 429 is
-	// returned to the client. Absent or true keeps session pinning.
-	// Co-located pools (all members share the same upstream URL) always
-	// spread by utilization regardless of this flag.
+	// eligible member by current in-flight/cap. Absent or true keeps
+	// session pinning. Co-located pools (all members share the same
+	// upstream URL) always spread by utilization regardless of this flag.
+	// Upstream 429 failover applies to every multi-member pool regardless
+	// of this setting.
 	StickySessions *bool `yaml:"stickySessions,omitempty"`
 	// Upstreams is the pool of servers this provider routes to. When
 	// present it wins over the legacy single Upstream field; validation
