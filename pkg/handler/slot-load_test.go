@@ -6,6 +6,9 @@ package handler_test
 
 import (
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	stdtime "time"
 
 	libtime "github.com/bborbe/time"
@@ -100,7 +103,7 @@ var _ = Describe("SlotLoadTracker", func() {
 		dispatched = map[string][]func() int{"p": {func() int { return 9 }}}
 		queued = map[string][]func() int{"p": {func() int { return 0 }}}
 		limits = map[string]func() float64{"p": func() float64 { return 10 }}
-		tracker = handler.NewSlotLoadTracker(clock, dispatched, queued, limits)
+		tracker = handler.NewSlotLoadTracker(clock, dispatched, queued, limits, nil)
 	})
 
 	It("reports the live closures and the window observations", func() {
@@ -182,3 +185,173 @@ var _ = Describe("SlotLoadTracker", func() {
 		Expect(tracker.Snapshot().Providers[0].QueueWaitP95Seconds).To(BeNumerically(">", 0))
 	})
 })
+
+var _ = Describe("SlotLoadTracker per-target breakdown", func() {
+	var (
+		clock   libtime.CurrentDateTime
+		tracker *handler.SlotLoadTracker
+	)
+
+	BeforeEach(func() {
+		clock = libtime.NewCurrentDateTime()
+		clock.SetNow(libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 0, 0, 0, stdtime.UTC)))
+		dispatched := map[string][]func() int{
+			"multi": {
+				func() int { return 3 },
+				func() int { return 1 },
+				func() int { return 0 },
+			},
+			"single": {func() int { return 2 }},
+		}
+		queued := map[string][]func() int{
+			"multi": {
+				func() int { return 0 },
+				func() int { return 2 },
+				func() int { return 0 },
+			},
+			"single": {func() int { return 0 }},
+		}
+		limits := map[string]func() float64{
+			"multi":  func() float64 { return 12 },
+			"single": func() float64 { return 8 },
+		}
+		targets := map[string][]handler.SlotTargetSpec{
+			"multi": {
+				{Label: "day", Cap: 4},
+				{Label: "night", Cap: 4},
+				{Label: "", Cap: 0},
+			},
+			"single": {{Label: "", Cap: 8}},
+		}
+		tracker = handler.NewSlotLoadTracker(clock, dispatched, queued, limits, targets)
+	})
+
+	It("reports per-target dispatched, queued, limit, label and tok/s", func() {
+		tracker.RecordTargetOutputTokens("multi", 1, 6000)
+		clock.SetNow(
+			libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 1, 0, 0, stdtime.UTC)),
+		)
+
+		load := providerByName(tracker.Snapshot(), "multi")
+		Expect(load.OutputTokensPerSecond).To(BeNumerically("~", 100, 1e-9))
+		Expect(load.Targets).To(HaveLen(3))
+
+		Expect(load.Targets[0].Index).To(Equal(0))
+		Expect(load.Targets[0].Label).To(Equal("day"))
+		Expect(load.Targets[0].Dispatched).To(Equal(3))
+		Expect(load.Targets[0].Limit).NotTo(BeNil())
+		Expect(*load.Targets[0].Limit).To(Equal(4.0))
+		Expect(load.Targets[0].Queued).To(Equal(0))
+		Expect(load.Targets[0].OutputTokensPerSecond).To(Equal(0.0))
+
+		Expect(load.Targets[1].Index).To(Equal(1))
+		Expect(load.Targets[1].Label).To(Equal("night"))
+		Expect(load.Targets[1].Dispatched).To(Equal(1))
+		Expect(load.Targets[1].Queued).To(Equal(2))
+		Expect(load.Targets[1].OutputTokensPerSecond).To(BeNumerically("~", 100, 1e-9))
+
+		Expect(load.Targets[2].Index).To(Equal(2))
+		Expect(load.Targets[2].Label).To(BeEmpty())
+		Expect(load.Targets[2].Limit).To(BeNil())
+	})
+
+	It("omits targets for single-target providers", func() {
+		load := providerByName(tracker.Snapshot(), "single")
+		Expect(load.Targets).To(BeEmpty())
+	})
+
+	It("keeps the provider total equal to the sum of target tokens", func() {
+		tracker.RecordTargetOutputTokens("multi", 0, 3000)
+		tracker.RecordTargetOutputTokens("multi", 1, 6000)
+		clock.SetNow(
+			libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 1, 0, 0, stdtime.UTC)),
+		)
+
+		load := providerByName(tracker.Snapshot(), "multi")
+		sum := load.Targets[0].OutputTokensPerSecond +
+			load.Targets[1].OutputTokensPerSecond +
+			load.Targets[2].OutputTokensPerSecond
+		Expect(sum).To(BeNumerically("~", load.OutputTokensPerSecond, 1e-9))
+		Expect(load.OutputTokensPerSecond).To(BeNumerically("~", 150, 1e-9))
+	})
+
+	It("reads per-member dispatched and queued from live member limiters", func() {
+		block := make(chan struct{})
+		blocked := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			<-block
+			w.WriteHeader(http.StatusOK)
+		})
+		waiter := libtime.NewWaiterDuration()
+		limiter0 := handler.NewConcurrencyLimiter(
+			blocked, "multi", 1, 5*stdtime.Second, waiter, nil, nil,
+		)
+		limiter1 := handler.NewConcurrencyLimiter(
+			blocked, "multi", 1, 5*stdtime.Second, waiter, nil, nil,
+		)
+		counters := func(h http.Handler) (func() int, func() int) {
+			c, ok := h.(interface {
+				InFlight() int
+				Queued() int
+			})
+			Expect(ok).To(BeTrue())
+			return c.InFlight, c.Queued
+		}
+		in0, q0 := counters(limiter0)
+		in1, q1 := counters(limiter1)
+		liveTracker := handler.NewSlotLoadTracker(
+			clock,
+			map[string][]func() int{"multi": {in0, in1}},
+			map[string][]func() int{"multi": {q0, q1}},
+			map[string]func() float64{"multi": func() float64 { return 2 }},
+			map[string][]handler.SlotTargetSpec{"multi": {{Cap: 1}, {Cap: 1}}},
+		)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			limiter0.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequest(http.MethodPost, "/", nil),
+			)
+		}()
+		Eventually(in0).Should(Equal(1))
+		go func() {
+			defer wg.Done()
+			limiter0.ServeHTTP(
+				httptest.NewRecorder(),
+				httptest.NewRequest(http.MethodPost, "/", nil),
+			)
+		}()
+		Eventually(q0).Should(Equal(1))
+
+		load := providerByName(liveTracker.Snapshot(), "multi")
+		Expect(load.Targets[0].Dispatched).To(Equal(1))
+		Expect(load.Targets[0].Queued).To(Equal(1))
+		Expect(load.Targets[1].Dispatched).To(Equal(0))
+		Expect(load.Targets[1].Queued).To(Equal(0))
+
+		close(block)
+		wg.Wait()
+	})
+
+	It("drops per-target observations older than the rolling window", func() {
+		tracker.RecordTargetOutputTokens("multi", 0, 6000)
+		clock.SetNow(
+			libtime.DateTime(stdtime.Date(2026, 12, 15, 12, 5, 1, 0, stdtime.UTC)),
+		)
+
+		load := providerByName(tracker.Snapshot(), "multi")
+		Expect(load.Targets[0].OutputTokensPerSecond).To(Equal(0.0))
+		Expect(load.OutputTokensPerSecond).To(Equal(0.0))
+	})
+})
+
+func providerByName(snapshot api.SlotLoadSnapshot, name string) api.SlotProviderLoad {
+	for _, provider := range snapshot.Providers {
+		if provider.Provider == name {
+			return provider
+		}
+	}
+	Fail("provider " + name + " not found in snapshot")
+	return api.SlotProviderLoad{}
+}

@@ -441,6 +441,18 @@ func (m *Metrics) ObserveRejection(provider, reason string) {
 // never on the request-serving critical path. See spec 007 Failure
 // Modes for the sentinel/negative/zero rows this method absorbs.
 func (m *Metrics) ObserveTokens(provider, model, direction string, count int) {
+	m.ObserveTokensForMember(provider, model, direction, count, -1)
+}
+
+// ObserveTokensForMember is ObserveTokens plus the zero-based upstream pool
+// member index that served the request (-1 when no member was selected).
+// Output tokens are attributed to that member in the live slot-load view,
+// while the Prometheus counter stays provider-keyed.
+func (m *Metrics) ObserveTokensForMember(
+	provider, model, direction string,
+	count int,
+	member int,
+) {
 	if count <= 0 {
 		return
 	}
@@ -449,7 +461,11 @@ func (m *Metrics) ObserveTokens(provider, model, direction string, count int) {
 	}
 	m.TokensTotal.WithLabelValues(provider, model, direction).Add(float64(count))
 	if direction == "output" && m.slotLoad != nil {
-		m.slotLoad.RecordOutputTokens(provider, count)
+		if member >= 0 {
+			m.slotLoad.RecordTargetOutputTokens(provider, member, count)
+		} else {
+			m.slotLoad.RecordOutputTokens(provider, count)
+		}
 	}
 }
 

@@ -134,6 +134,10 @@ The router decides per-request. Inside any `clauder` Claude Code session:
 
 The matching is glob-based (`claude-*`, `MiniMax-*`, etc.) — patterns are declared per provider in the YAML. Unmatched model names fall through to `default_provider`.
 
+## Live slot-load page
+
+The router serves a live slot-load dashboard at `/` (JSON at `GET /api/slots`) showing per-provider dispatched/limit, queued, queue-wait p95, 5-minute 429s, output tok/s and a load verdict. Providers with more than one upstream pool member also show one sub-row per target with its member index, eligibility label (`day`/`night`/`weekend`/`weekday`), dispatched/limit, queued and output tok/s; single-target providers stay one row. Labels never expose upstream URLs or tokens.
+
 ## Integrations
 
 - [Dark-factory ↔ claude-code-router](docs/dark-factory-integration.md) — route YOLO container prompts through the host router for unified token storage + observability

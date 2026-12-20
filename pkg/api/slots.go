@@ -17,20 +17,38 @@ const (
 	SlotVerdictTooHigh SlotVerdict = "too_high"
 )
 
+// SlotTargetLoad is one upstream pool member's row under its provider in
+// the /api/slots JSON response. Index is the member's zero-based position
+// in the provider's configured upstreams list; Label is a short,
+// non-secret eligibility tag (day, night, weekend, weekday, a raw window
+// or weekday list) and is omitted when the member is always eligible.
+// Limit is null when the member is uncapped.
+type SlotTargetLoad struct {
+	Index                 int      `json:"index"`
+	Label                 string   `json:"label,omitempty"`
+	Dispatched            int      `json:"dispatched"`
+	Limit                 *float64 `json:"limit"`
+	Queued                int      `json:"queued"`
+	OutputTokensPerSecond float64  `json:"output_tokens_per_second"`
+}
+
 // SlotProviderLoad is one provider's row in the /api/slots JSON response.
 // Limit and Utilization are null when the provider is uncapped (+Inf).
+// Targets carries one entry per upstream pool member for multi-target
+// providers and is omitted for single-target providers.
 type SlotProviderLoad struct {
-	Provider              string      `json:"provider"`
-	Dispatched            int         `json:"dispatched"`
-	Limit                 *float64    `json:"limit"`
-	Queued                int         `json:"queued"`
-	Utilization           *float64    `json:"utilization"`
-	QueueWaitP95Seconds   float64     `json:"queue_wait_p95_seconds"`
-	Rejected5m            int         `json:"rejected_5m"`
-	Requests5m            int         `json:"requests_5m"`
-	RejectionRate         float64     `json:"rejection_rate"`
-	OutputTokensPerSecond float64     `json:"output_tokens_per_second"`
-	Verdict               SlotVerdict `json:"verdict"`
+	Provider              string           `json:"provider"`
+	Dispatched            int              `json:"dispatched"`
+	Limit                 *float64         `json:"limit"`
+	Queued                int              `json:"queued"`
+	Utilization           *float64         `json:"utilization"`
+	QueueWaitP95Seconds   float64          `json:"queue_wait_p95_seconds"`
+	Rejected5m            int              `json:"rejected_5m"`
+	Requests5m            int              `json:"requests_5m"`
+	RejectionRate         float64          `json:"rejection_rate"`
+	OutputTokensPerSecond float64          `json:"output_tokens_per_second"`
+	Verdict               SlotVerdict      `json:"verdict"`
+	Targets               []SlotTargetLoad `json:"targets,omitempty"`
 }
 
 // SlotLoadSnapshot is the /api/slots JSON response: the live per-provider

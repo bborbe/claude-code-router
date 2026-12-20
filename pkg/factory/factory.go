@@ -325,6 +325,10 @@ func CreateRouterFromConfig(
 	// scrape time over its currently eligible members — the denominator the
 	// exported ccrouter_provider_limit gauge pairs with dispatched/queued.
 	upLimits := make(map[string]func() float64, len(cfg.Providers))
+	// upTargets is each provider's per-member static description (label and
+	// cap) for the live slot-load page's multi-target rows, indexed
+	// identically to the provider's upstream list.
+	upTargets := make(map[string][]handler.SlotTargetSpec, len(cfg.Providers))
 	// One shared HostLimiter per distinct upstream host (spec 019), keyed
 	// by pkg.UpstreamHostKey. Every member resolving to the same host —
 	// across providers and across pool members — is wrapped by the same
@@ -348,6 +352,7 @@ func CreateRouterFromConfig(
 		upInFlight,
 		upQueued,
 		upLimits,
+		upTargets,
 	)
 	metrics.SetSlotLoad(slotLoad)
 	// Queue waits are observed into both the Prometheus histogram and the
@@ -385,6 +390,7 @@ func CreateRouterFromConfig(
 		upInFlight[name] = inflights
 		upQueued[name] = queueds
 		upLimits[name] = func() float64 { return handler.ProviderLimit(members, caps) }
+		upTargets[name] = buildSlotTargets(prov.UpstreamList(), caps)
 		// The TTFT backpressure controller is constructed alongside the
 		// cold-start gate (spec 020) and adjusts that gate's effective
 		// budget. It is nil — inert — unless both the cold budget and the
@@ -638,6 +644,22 @@ func buildUpstreamMembers(
 		})
 	}
 	return members, caps, inflights, queueds, nil
+}
+
+// buildSlotTargets returns the live page's static per-member descriptions
+// (eligibility label and cap) for one provider, indexed identically to its
+// upstream list. The label is derived from the member's window/days only —
+// never its URL or token — so duplicate upstream URLs across members stay
+// distinguished by index and label.
+func buildSlotTargets(upstreams []pkg.Upstream, caps []int) []handler.SlotTargetSpec {
+	targets := make([]handler.SlotTargetSpec, len(upstreams))
+	for i := range upstreams {
+		targets[i].Label = upstreams[i].EligibilityLabel()
+		if i < len(caps) {
+			targets[i].Cap = caps[i]
+		}
+	}
+	return targets
 }
 
 // buildMemberTransport returns one upstream member's outbound transport:

@@ -817,6 +817,70 @@ func (p Provider) UpstreamList() []Upstream {
 	}}
 }
 
+// EligibilityLabel returns a short, non-secret description of when the
+// upstream is eligible for dispatch, for the live slot-load page: "weekend"
+// for a Saturday/Sunday-only member, "night" for an overnight window
+// (from after until), "day" for a daytime window, "weekday" for a
+// Monday-Friday set with no window, else the raw window or weekday list;
+// empty when the member is always eligible. It never includes the upstream
+// URL or token, so duplicate URLs across members stay distinguished only by
+// their index and this label.
+func (u Upstream) EligibilityLabel() string {
+	if u.Days != nil && u.Days.weekendOnly() {
+		return "weekend"
+	}
+	if u.Window != nil {
+		if u.Window.From.Equal(u.Window.Until) {
+			return ""
+		}
+		if u.Window.From.After(u.Window.Until) {
+			return "night"
+		}
+		return "day"
+	}
+	if u.Days != nil {
+		if u.Days.weekdaysOnly() {
+			return "weekday"
+		}
+		names := make([]string, 0, len(u.Days.Weekdays))
+		for _, weekday := range u.Days.Weekdays {
+			names = append(names, strings.ToLower(weekday.String()[:3]))
+		}
+		return strings.Join(names, ",")
+	}
+	return ""
+}
+
+// weekendOnly reports whether d is non-empty and contains only Saturday
+// and Sunday.
+func (d *Days) weekendOnly() bool {
+	if d == nil || len(d.Weekdays) == 0 {
+		return false
+	}
+	for _, weekday := range d.Weekdays {
+		day := weekday.Weekday()
+		if day != stdtime.Saturday && day != stdtime.Sunday {
+			return false
+		}
+	}
+	return true
+}
+
+// weekdaysOnly reports whether d is non-empty and contains no Saturday or
+// Sunday.
+func (d *Days) weekdaysOnly() bool {
+	if d == nil || len(d.Weekdays) == 0 {
+		return false
+	}
+	for _, weekday := range d.Weekdays {
+		day := weekday.Weekday()
+		if day == stdtime.Saturday || day == stdtime.Sunday {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Config) validateAllowedApiKeyClaims(ctx context.Context) error {
 	// A key may be claimed by at most one provider. A key appearing in both
 	// the top-level registry and a provider's list is fine (the registry is
