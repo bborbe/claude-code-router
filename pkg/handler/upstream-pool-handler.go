@@ -135,14 +135,43 @@ func NewUpstreamPoolHandlerWithSampler(
 	for _, m := range members {
 		select {
 		case <-ctx.Done():
-			return &upstreamPoolHandler{members: members, windowed: windowed, sampler: sampler}
+			return &upstreamPoolHandler{
+				members:   members,
+				windowed:  windowed,
+				sampler:   sampler,
+				colocated: colocatedPool(members),
+			}
 		default:
 		}
 		if m.Window != nil || m.Days != nil {
 			windowed = true
 		}
 	}
-	return &upstreamPoolHandler{members: members, windowed: windowed, sampler: sampler}
+	return &upstreamPoolHandler{
+		members:   members,
+		windowed:  windowed,
+		sampler:   sampler,
+		colocated: colocatedPool(members),
+	}
+}
+
+// colocatedPool reports whether every member of the pool resolves to the
+// same upstream URL. A co-located pool (one proxy fronting one backend
+// behind several API keys) shares the backend's prompt cache, so session
+// pinning buys no cache warmth while it can pin a session onto a key whose
+// upstream per-user bucket is already busy; such pools spread every request
+// by current utilization instead. Pools whose members point at distinct
+// upstream URLs keep session pinning.
+func colocatedPool(members []UpstreamMember) bool {
+	if len(members) < 2 {
+		return false
+	}
+	for _, m := range members[1:] {
+		if m.Upstream != members[0].Upstream {
+			return false
+		}
+	}
+	return true
 }
 
 type upstreamPoolHandler struct {
@@ -150,6 +179,10 @@ type upstreamPoolHandler struct {
 	// windowed is true when any member carries a window or a days set, i.e.
 	// the eligible set can change while a request is queued.
 	windowed bool
+	// colocated is true when every member shares the same upstream URL; such
+	// a pool spreads requests by current utilization instead of session
+	// pinning (see colocatedPool).
+	colocated bool
 	// sampler gates the V(3) [route] detail lines (silent at the production
 	// default V(2)) so a bumped verbosity does not log two lines per request.
 	sampler liblog.Sampler
@@ -209,8 +242,11 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 // selectMember returns the index of the member that serves a request: the
 // weighted ring-hash slot for a non-empty session id, or the least-loaded
-// member (round-robin among ties) for an empty one. Both selection paths
-// operate on the eligible subset only (spec 014).
+// member (round-robin among ties) for an empty one. A co-located pool (all
+// members share the same upstream URL) skips pinning and uses the
+// least-loaded path for every request, because the shared backend makes
+// cache warmth identical across members. All selection paths operate on
+// the eligible subset only (spec 014).
 //
 // A session-pinned request whose pinned member has no free slot spills
 // over immediately to the least-utilized eligible sibling that has a free
@@ -218,7 +254,7 @@ func (p *upstreamPoolHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 // a free slot (or no Free func is wired) the pinned member is returned and
 // its own limiter queues as before.
 func (p *upstreamPoolHandler) selectMember(ctx context.Context, sessionID string) int {
-	if sessionID != "" {
+	if sessionID != "" && !p.colocated {
 		pinned := p.pinSlot(ctx, sessionID)
 		if p.saturated(pinned) {
 			if target, ok := p.spillTarget(ctx, pinned); ok {
