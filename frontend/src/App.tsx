@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactElement } from "react";
 import type { SlotLoadSnapshot } from "./types";
 import { fetchSlots } from "./api";
+import { computeTotals } from "./totals";
 
 // The page refreshes every 1.5 s: fast enough to watch slot load change,
 // while staying far below Prometheus's 15-60 s scrape/push lag.
@@ -217,6 +218,11 @@ export default function App() {
     }
   }
 
+  const totals =
+    snapshot !== null && snapshot.providers.length > 0
+      ? computeTotals(snapshot.providers)
+      : null;
+
   return (
     <main>
       <div className="rs-dashboard">
@@ -273,6 +279,51 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>{rows}</tbody>
+              {totals !== null && (
+                <tfoot>
+                  <tr className="rs-total">
+                    <td className="rs-name">Total</td>
+                    <td className="rs-load-cell" data-label="Dispatched / Limit">
+                      <CapacityCell
+                        dispatched={totals.dispatched}
+                        limit={totals.limit}
+                      />
+                    </td>
+                    <td
+                      className={`rs-number ${mutedIfZero(totals.queued)}`.trim()}
+                      data-label="Queued"
+                    >
+                      {totals.queued}
+                    </td>
+                    <td
+                      className="rs-number rs-muted-value"
+                      data-label="Queue wait p95"
+                    >
+                      —
+                    </td>
+                    <td
+                      className={`rs-number ${mutedIfZero(totals.rejected_5m)}`.trim()}
+                      data-label="429s (5m)"
+                    >
+                      {totals.rejected_5m} ({fmtPct(totals.rejection_rate)} of{" "}
+                      {totals.requests_5m})
+                    </td>
+                    <td
+                      className={`rs-number ${
+                        totals.output_tokens_per_second === 0
+                          ? "rs-muted-value"
+                          : "rs-rate"
+                      }`}
+                      data-label="tok/s"
+                    >
+                      {totals.output_tokens_per_second.toFixed(0)}
+                    </td>
+                    <td className="rs-number rs-muted-value" data-label="Verdict">
+                      —
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </div>

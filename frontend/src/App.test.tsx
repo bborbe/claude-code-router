@@ -116,4 +116,43 @@ describe("App", () => {
     const rateCells = container.querySelectorAll("tbody tr .rs-rate");
     expect(rateCells.length).toBe(3);
   });
+
+  it("renders a Total footer row summing provider rows only", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(snapshot), { status: 200 })),
+    );
+    const { container } = render(<App />);
+
+    await waitFor(() => expect(container.querySelector("tfoot tr.rs-total")).not.toBeNull());
+    const cells = Array.from(container.querySelectorAll("tfoot tr.rs-total td")).map(
+      (td) => td.textContent,
+    );
+    expect(cells[0]).toBe("Total");
+    // 16 + 2 dispatched; targets (10 + 6 + 2) are not added again; one provider uncapped
+    expect(cells[1]).toContain("18 / ∞");
+    expect(cells[2]).toBe("3");
+    expect(cells[3]).toBe("—");
+    expect(cells[4]).toBe("1 (0.25% of 400)");
+    expect(cells[5]).toBe("1800");
+    expect(cells[6]).toBe("—");
+  });
+
+  it("renders no Total footer when the snapshot has no providers", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ ...snapshot, providers: [] }),
+            { status: 200 },
+          ),
+      ),
+    );
+    const { container } = render(<App />);
+
+    await waitFor(() => expect(container.querySelector(".rs-meta")).not.toBeNull());
+    await waitFor(() => expect(container.querySelector("tbody")?.children.length ?? 0).toBe(0));
+    expect(container.querySelector("tfoot")).toBeNull();
+  });
 });

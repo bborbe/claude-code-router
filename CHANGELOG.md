@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- feat: add a `Total` footer row to the `/slots` dashboard summing the provider rows (dispatched / limit with capacity bar, queued, 429s with Σrejected / Σrequests rate, tok/s; p95 and verdict `—`; a null limit renders `∞` with no bar)
+
 ## v0.70.0
 
 - feat: add provider-level `stickySessions: false` to disable session pinning for an upstream pool (every request goes to the least-loaded eligible member by current utilization, round-robin ties), and retry an upstream 429 on another untried eligible member before returning 429 to the client — only upstream 429s are retried (router-local limiter/gate 429s are not), the 429 is returned only when every eligible member answered an upstream 429, and non-429 responses pass through unchanged
