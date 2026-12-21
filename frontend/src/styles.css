@@ -333,6 +333,15 @@ main {
   border-top: 1px solid #414b58;
 }
 
+.rs-dashboard tfoot {
+  background: #202731;
+}
+
+.rs-dashboard .rs-total td {
+  border-top: 1px solid #39424f;
+  font-weight: 600;
+}
+
 @media (max-width: 760px) {
   .rs-dashboard .rs-header {
     padding: 17px 16px;
@@ -438,8 +447,13 @@ main {
   }
 
   .rs-dashboard table,
-  .rs-dashboard tbody {
+  .rs-dashboard tbody,
+  .rs-dashboard tfoot {
     display: block;
+  }
+
+  .rs-dashboard tr.rs-total {
+    border-top: 1px solid #39424f;
   }
 
   .rs-dashboard tr {
