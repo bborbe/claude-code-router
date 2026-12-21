@@ -137,4 +137,22 @@ describe("App", () => {
     expect(cells[5]).toBe("1800");
     expect(cells[6]).toBe("—");
   });
+
+  it("renders no Total footer when the snapshot has no providers", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ ...snapshot, providers: [] }),
+            { status: 200 },
+          ),
+      ),
+    );
+    const { container } = render(<App />);
+
+    await waitFor(() => expect(container.querySelector(".rs-meta")).not.toBeNull());
+    await waitFor(() => expect(container.querySelector("tbody")?.children.length ?? 0).toBe(0));
+    expect(container.querySelector("tfoot")).toBeNull();
+  });
 });

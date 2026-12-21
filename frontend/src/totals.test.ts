@@ -48,6 +48,35 @@ describe("computeTotals", () => {
     expect(totals.limit).toBeNull();
   });
 
+  it("treats a runtime null or non-finite limit as uncapped", () => {
+    const nullLimit = provider({ limit: null as unknown as undefined });
+    const nonFinite = provider({ limit: Number.POSITIVE_INFINITY });
+    expect(computeTotals([provider({}), nullLimit]).limit).toBeNull();
+    expect(computeTotals([provider({}), nonFinite]).limit).toBeNull();
+  });
+
+  it("stays uncapped once one of several uncapped providers is seen", () => {
+    const totals = computeTotals([
+      provider({ limit: undefined }),
+      provider({ limit: undefined }),
+      provider({ limit: 16 }),
+    ]);
+    expect(totals.limit).toBeNull();
+    expect(totals.dispatched).toBe(0);
+  });
+
+  it("returns zero totals for no providers", () => {
+    expect(computeTotals([])).toEqual({
+      dispatched: 0,
+      limit: 0,
+      queued: 0,
+      rejected_5m: 0,
+      requests_5m: 0,
+      rejection_rate: 0,
+      output_tokens_per_second: 0,
+    });
+  });
+
   it("computes the 429 rate as sum(rejected) / sum(requests), not a mean of rates", () => {
     const totals = computeTotals([
       provider({ rejected_5m: 1, requests_5m: 100, rejection_rate: 0.01 }),

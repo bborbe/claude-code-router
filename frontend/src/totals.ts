@@ -27,10 +27,7 @@ export function computeTotals(providers: SlotProviderLoad[]): SlotTotals {
     requests += p.requests_5m;
     tokens += p.output_tokens_per_second;
     if (
-      limit === null ||
-      p.limit === null ||
-      p.limit === undefined ||
-      !Number.isFinite(p.limit)
+      limit === null || p.limit == null || !Number.isFinite(p.limit)
     ) {
       limit = null;
     } else {
