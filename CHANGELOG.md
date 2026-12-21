@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.71.0
 
 - feat: add a `Total` footer row to the `/slots` dashboard summing the provider rows (dispatched / limit with capacity bar, queued, 429s with Σrejected / Σrequests rate, tok/s; p95 and verdict `—`; a null limit renders `∞` with no bar)
 
