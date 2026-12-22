@@ -139,6 +139,40 @@ func NewColdStartGateWithBackpressure(
 	now func() libtime.DateTime,
 	metrics ColdGateMetrics,
 ) http.Handler {
+	registry := NewColdGateRegistry()
+	gate := NewColdStartGateWithRegistry(
+		next,
+		provider,
+		budgetTokens,
+		backpressure,
+		sessionWindow,
+		newSessionsPerMinute,
+		maxWait,
+		now,
+		metrics,
+		registry,
+	)
+	registry.PublishTo(metrics.TokensInFlight)
+	return gate
+}
+
+// NewColdStartGateWithRegistry is NewColdStartGateWithBackpressure with the
+// admission state — sessions seen, cold prefill in flight, new-session rate —
+// taken from registry, where it survives a rebuild of the handler tree. The
+// caller names the in-flight gauge with registry.PublishTo;
+// metrics.TokensInFlight is not used.
+func NewColdStartGateWithRegistry(
+	next http.Handler,
+	provider string,
+	budgetTokens int,
+	backpressure *TTFTBackpressure,
+	sessionWindow stdtime.Duration,
+	newSessionsPerMinute int,
+	maxWait stdtime.Duration,
+	now func() libtime.DateTime,
+	metrics ColdGateMetrics,
+	registry *ColdGateRegistry,
+) http.Handler {
 	if budgetTokens <= 0 && newSessionsPerMinute <= 0 {
 		return next
 	}
@@ -148,59 +182,44 @@ func NewColdStartGateWithBackpressure(
 	if maxWait <= 0 {
 		maxWait = coldGateMaxWait
 	}
-	// Resolve the nil-clock fallback before calling now(): now() on a nil
-	// clock would panic when initializing the rate bucket below.
 	if now == nil {
 		now = realNow
 	}
 	return &coldStartGate{
-		next:           next,
-		provider:       provider,
-		budget:         budgetTokens,
-		bp:             backpressure,
-		window:         sessionWindow,
-		rate:           newSessionsPerMinute,
-		maxWait:        maxWait,
-		now:            now,
-		metrics:        metrics,
-		seen:           make(map[string]stdtime.Time),
-		notify:         make(chan struct{}),
-		queue:          make(chan struct{}, coldGateQueueCapacity),
-		logSampler:     liblog.NewSampleTime(stdtime.Second),
-		rateTokens:     coldGateRateTokenCap,
-		rateLastRefill: now().Time(),
+		coldGateState: registry.state(provider),
+		next:          next,
+		budget:        budgetTokens,
+		bp:            backpressure,
+		window:        sessionWindow,
+		rate:          newSessionsPerMinute,
+		maxWait:       maxWait,
+		now:           now,
+		metrics:       metrics,
+		queue:         make(chan struct{}, coldGateQueueCapacity),
+		logSampler:    liblog.NewSampleTime(stdtime.Second),
 	}
 }
 
-// coldStartGate is the per-provider cold-start admission gate. All mutable
-// state lives under mu: the seen map, the in-flight token count, and the rate
-// token bucket are mutated from concurrent request goroutines. notify is the
-// broadcast channel waiters select on; broadcastLocked closes and replaces it
-// on every state transition that can free budget or rate, so every waiter
-// re-reads state after waking. queue is the bounded waiter semaphore — a
-// buffered channel whose capacity bounds how many cold requests wait at once.
+// coldStartGate is the per-provider cold-start admission gate. The embedded
+// coldGateState holds what it remembers between requests and may be shared
+// with the gate of a replaced handler tree; every other field is this gate's
+// own configuration. queue is the bounded waiter semaphore — a buffered
+// channel whose capacity bounds how many cold requests wait at once.
 type coldStartGate struct {
-	next     http.Handler
-	provider string
-	budget   int
-	bp       *TTFTBackpressure
-	window   stdtime.Duration
-	rate     int
-	maxWait  stdtime.Duration
-	now      func() libtime.DateTime
-	metrics  ColdGateMetrics
-	queue    chan struct{}
+	*coldGateState
+
+	next    http.Handler
+	budget  int
+	bp      *TTFTBackpressure
+	window  stdtime.Duration
+	rate    int
+	maxWait stdtime.Duration
+	now     func() libtime.DateTime
+	metrics ColdGateMetrics
+	queue   chan struct{}
 	// logSampler rate-limits the per-request delayed/refused INFO lines to
 	// about one per second per provider; the metrics still count every event.
 	logSampler liblog.Sampler
-
-	mu             sync.Mutex
-	seen           map[string]stdtime.Time
-	lastPrune      stdtime.Time
-	inFlightTokens int
-	rateTokens     int
-	rateLastRefill stdtime.Time
-	notify         chan struct{}
 }
 
 // InFlight returns the number of cold-prefill tokens currently reserved —
@@ -445,10 +464,7 @@ func (g *coldStartGate) tryAdmitLocked(
 	if g.rate > 0 && g.rateTokens < 1 {
 		return false, false, "rate"
 	}
-	g.inFlightTokens += estimate
-	if g.metrics.TokensInFlight != nil {
-		g.metrics.TokensInFlight.WithLabelValues(g.provider).Add(float64(estimate))
-	}
+	g.addTokensLocked(estimate)
 	if g.rate > 0 {
 		g.rateTokens--
 	}
@@ -571,15 +587,6 @@ func (g *coldStartGate) pruneLocked(at stdtime.Time) {
 	}
 }
 
-// broadcastLocked wakes every waiter so it re-reads the gate state. Call it
-// only where state is freed — a reservation release — never on an admission,
-// which frees nothing and would wake the whole queue to no purpose. Must be
-// called with g.mu held.
-func (g *coldStartGate) broadcastLocked() {
-	close(g.notify)
-	g.notify = make(chan struct{})
-}
-
 // estimate derives the cold-prefill cost estimate from the request body size.
 // A negative ContentLength means the size is unknown (chunked bodies) and
 // yields 0; the arithmetic is integer-only, so the fixed 3.5 divisor is
@@ -601,17 +608,7 @@ func (g *coldStartGate) forwardCold(w http.ResponseWriter, r *http.Request, esti
 	dispatchAt := g.now().Time()
 	release := sync.OnceFunc(func() {
 		g.mu.Lock()
-		// Clamp the freed amount to what is actually reserved, and subtract
-		// exactly that from the gauge too, so the gauge and inFlightTokens
-		// never disagree and the gauge can never go negative.
-		freed := estimate
-		if g.inFlightTokens < freed {
-			freed = g.inFlightTokens
-		}
-		g.inFlightTokens -= freed
-		if g.metrics.TokensInFlight != nil && freed > 0 {
-			g.metrics.TokensInFlight.WithLabelValues(g.provider).Sub(float64(freed))
-		}
+		g.addTokensLocked(-estimate)
 		g.broadcastLocked()
 		g.mu.Unlock()
 	})

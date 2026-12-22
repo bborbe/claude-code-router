@@ -45,6 +45,7 @@ type routerOptions struct {
 	waiterDuration    libtime.WaiterDuration
 	frontendFS        fs.FS
 	slotRegistry      *handler.SlotRegistry
+	coldGateRegistry  *handler.ColdGateRegistry
 }
 
 // WithFrontendFS overrides the embedded frontend build the root page
@@ -98,6 +99,16 @@ func WithSlotRegistry(registry *handler.SlotRegistry) RouterOptionFunc {
 	}
 }
 
+// WithColdGateRegistry sets the registry that owns the cold-start gates'
+// admission state. Passing the same registry to every CreateRouterFromConfig
+// call is what keeps an established session warm across a SIGHUP reload.
+// Defaults to a fresh registry, i.e. every session starts cold.
+func WithColdGateRegistry(registry *handler.ColdGateRegistry) RouterOptionFunc {
+	return func(o *routerOptions) {
+		o.coldGateRegistry = registry
+	}
+}
+
 // CreateServer loads the config at configPath, wires the model router
 // + per-provider proxies, and returns a run.Func that starts the HTTP
 // listener with graceful shutdown on ctx cancel.
@@ -125,10 +136,11 @@ func CreateServerWithFrontend(
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "load config")
 	}
-	// One registry for the life of the process: every reloaded handler tree
-	// admits against the counts of the trees before it.
+	// One registry of each kind for the life of the process: every reloaded
+	// handler tree admits against the state of the trees before it.
 	slots := WithSlotRegistry(handler.NewSlotRegistry())
-	router, err := CreateRouterFromConfig(ctx, cfg, WithFrontendFS(dist), slots)
+	coldGates := WithColdGateRegistry(handler.NewColdGateRegistry())
+	router, err := CreateRouterFromConfig(ctx, cfg, WithFrontendFS(dist), slots, coldGates)
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "build router")
 	}
@@ -152,6 +164,7 @@ func CreateServerWithFrontend(
 				WithMetricsRegisterer(NewReloadRegistry()),
 				WithFrontendFS(dist),
 				slots,
+				coldGates,
 			)
 		},
 	)
@@ -269,7 +282,8 @@ const defaultThrottleMaxDelaySeconds = 30
 // max-wait argument is 0 so the handler's own default is the single source of
 // truth (a factory copy would silently shadow a later change), and a
 // non-positive session window likewise resolves to the handler's 600-second
-// default. now is the router's injected clock. A nil backpressure makes this
+// default. now is the router's injected clock. registry holds the gate's
+// admission state across reloads. A nil backpressure makes this
 // identical to the pre-spec-020 gate.
 func coldGateHandler(
 	next http.Handler,
@@ -278,8 +292,9 @@ func coldGateHandler(
 	backpressure *handler.TTFTBackpressure,
 	now func() libtime.DateTime,
 	metrics *handler.Metrics,
+	registry *handler.ColdGateRegistry,
 ) http.Handler {
-	return handler.NewColdStartGateWithBackpressure(
+	return handler.NewColdStartGateWithRegistry(
 		next,
 		name,
 		prov.ColdPrefillBudgetTokens,
@@ -289,11 +304,11 @@ func coldGateHandler(
 		0,
 		now,
 		handler.ColdGateMetrics{
-			Delayed:        metrics.ColdAdmissionDelayedTotal,
-			Refused:        metrics.ColdAdmissionRefusedTotal,
-			TokensInFlight: metrics.ColdTokensInFlight,
-			TTFT:           metrics.ColdTTFTSeconds,
+			Delayed: metrics.ColdAdmissionDelayedTotal,
+			Refused: metrics.ColdAdmissionRefusedTotal,
+			TTFT:    metrics.ColdTTFTSeconds,
 		},
+		registry,
 	)
 }
 
@@ -304,6 +319,7 @@ func newRouterOptions(ctx context.Context, opts []RouterOptionFunc) (*routerOpti
 		currentDateTime:   libtime.NewCurrentDateTime(),
 		waiterDuration:    libtime.NewWaiterDuration(),
 		slotRegistry:      handler.NewSlotRegistry(),
+		coldGateRegistry:  handler.NewColdGateRegistry(),
 	}
 	for _, opt := range opts {
 		select {
@@ -446,6 +462,7 @@ func CreateRouterFromConfig(
 			backpressure,
 			o.currentDateTime.Now,
 			metrics,
+			o.coldGateRegistry,
 		)
 		// The adaptive 429 delay gate wraps the cold gate (spec 018): an
 		// enabled provider (Throttle429Threshold > 0) paces requests
@@ -569,6 +586,7 @@ func CreateRouterFromConfig(
 	}
 	mux := buildMux(modelRouter, gatherer, cfg.Trace, authKeys, slotLoad, o.frontendFS)
 	slotPlan.Commit()
+	o.coldGateRegistry.PublishTo(metrics.ColdTokensInFlight)
 	return mux, nil
 }
 
