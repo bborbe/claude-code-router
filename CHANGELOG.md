@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- fix: keep the cold-start gate's state across a SIGHUP reload — established sessions stay warm, cold prefill still running counts against the budget, and the new-session rate is not refilled, so a reload no longer answers running sessions with `cold_start` 429s
+
 ## v0.71.1
 
 - fix: keep concurrency counts across a SIGHUP reload — requests still running on the replaced handler tree count against the new `maxConcurrentRequests` / `upstreamHostLimits` caps, and requests queued before the reload follow the new cap, so a reload no longer sends the upstream up to twice the cap
