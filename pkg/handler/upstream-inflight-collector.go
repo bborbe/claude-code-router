@@ -44,8 +44,7 @@ func NewUpstreamInFlightCollector(hostLimiters map[string]*HostLimiter) promethe
 // upstreamInFlightCollector is a checked prometheus.Collector exporting
 // one ccrouter_upstream_inflight gauge per upstream host. It holds only
 // the sorted host names and their limiters, so Collect reads each
-// limiter's InFlight() — a channel length or an atomic load — without
-// taking a lock and without blocking the request path.
+// limiter's InFlight(), which holds that host's slot lock only for the read.
 type upstreamInFlightCollector struct {
 	desc     *prometheus.Desc
 	hosts    []string

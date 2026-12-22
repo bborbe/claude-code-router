@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- fix: keep concurrency counts across a SIGHUP reload — requests still running on the replaced handler tree count against the new `maxConcurrentRequests` / `upstreamHostLimits` caps, and requests queued before the reload follow the new cap, so a reload no longer sends the upstream up to twice the cap
+- fix: members of one provider with the same `upstream` and token share one in-flight count, each checked against its own `maxConcurrentRequests`, so a time-window switch (e.g. night to day member) no longer exceeds the active member's cap; such members eligible at the same time no longer add up their caps
+- chore: update the frontend test dependency `jsdom` to v31, which pulls `parse5` 8.1.1 (GHSA-wp8c-jm64-5g84)
+
 ## v0.71.0
 
 - feat: add a `Total` footer row to the `/slots` dashboard summing the provider rows (dispatched / limit with capacity bar, queued, 429s with Σrejected / Σrequests rate, tok/s; p95 and verdict `—`; a null limit renders `∞` with no bar)

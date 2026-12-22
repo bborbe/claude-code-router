@@ -19,6 +19,7 @@ import (
 
 	"github.com/bborbe/claude-code-router/pkg"
 	"github.com/bborbe/claude-code-router/pkg/factory"
+	"github.com/bborbe/claude-code-router/pkg/handler"
 )
 
 var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
@@ -311,7 +312,8 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 		Expect(rec1.Code).To(Equal(http.StatusOK))
 	})
 
-	It("rebuilds host limiters on a fresh CreateRouterFromConfig (SIGHUP path)", func() {
+	It("carries the host count into a fresh CreateRouterFromConfig (SIGHUP path)", func() {
+		slots := factory.WithSlotRegistry(handler.NewSlotRegistry())
 		provider := pkg.Provider{Upstream: srv.URL, Models: []string{"m*"}}
 		cfg1 := &pkg.Config{
 			Router:    pkg.Router{DefaultProvider: "p"},
@@ -324,6 +326,7 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 			context.Background(),
 			cfg1,
 			isolatedRegistry(),
+			slots,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -348,6 +351,7 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 			context.Background(),
 			cfg2,
 			isolatedRegistry(),
+			slots,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -355,8 +359,11 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 		doneC := serveAsync(handler2, recC, newMessagesRequest("m3"))
 		recD := httptest.NewRecorder()
 		doneD := serveAsync(handler2, recD, newMessagesRequest("m4"))
-		Eventually(inFlight, "1s", "10ms").
-			Should(BeNumerically("==", 3), "A (handler1) + C + D (handler2) in flight")
+		// The raised cap of 2 covers both trees: A plus the longest-waiting
+		// request (B, queued on handler1) run, C and D wait.
+		Eventually(inFlight, "1s", "10ms").Should(BeNumerically("==", 2))
+		Consistently(inFlight, "300ms", "30ms").
+			Should(BeNumerically("==", 2), "old and new tree together must hold the new cap")
 
 		// Host removed: unlimited again on the third tree.
 		cfg3 := &pkg.Config{
@@ -367,6 +374,7 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 			context.Background(),
 			cfg3,
 			isolatedRegistry(),
+			slots,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -377,7 +385,7 @@ var _ = Describe("CreateRouterFromConfig host limiter wiring", func() {
 		recG := httptest.NewRecorder()
 		doneG := serveAsync(handler3, recG, newMessagesRequest("m7"))
 		Eventually(inFlight, "1s", "10ms").
-			Should(BeNumerically("==", 6), "the removed host must be unlimited — E, F, G admitted at once")
+			Should(BeNumerically("==", 7), "the removed host must be unlimited — queued C and D and new E, F, G all run")
 
 		closeOnce.Do(func() { close(release) })
 		for _, done := range []chan struct{}{doneA, doneB, doneC, doneD, doneE, doneF, doneG} {

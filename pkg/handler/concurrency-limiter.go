@@ -59,14 +59,14 @@ func writeRateLimited(
 // requests reach next at the same time. When maxConcurrentRequests is
 // <= 0 the wrapper is a no-op and returns next unchanged — the request
 // path is byte-for-byte identical to a release without concurrency
-// limiting (feature-off default). Excess requests queue in a
-// buffered-channel semaphore; a request that cannot acquire a slot
+// limiting (feature-off default). Excess requests queue for a slot,
+// longest-waiting first; a request that cannot acquire a slot
 // within maxConcurrentWait is answered HTTP 429 with an Anthropic-shaped
 // rate_limit_error JSON body so the client's backoff retries cleanly,
 // and a client that disconnects while queued never acquires a slot.
 // The slot is held for the full duration of next.ServeHTTP — including
 // streaming SSE responses — and released only when it returns.
-// InFlight reports the semaphore occupancy — the per-upstream in-flight
+// InFlight reports the slots this limiter holds — the per-upstream in-flight
 // count the upstream pool handler's least-loaded selection reads — and
 // Queued reports how many requests are blocked waiting for one of those
 // slots. Together they split the dispatch path into what is running and
@@ -108,6 +108,31 @@ func NewConcurrencyLimiter(
 	if maxConcurrentRequests <= 0 {
 		return next
 	}
+	return NewSlotLimiter(
+		next,
+		provider,
+		newStandaloneSlot(maxConcurrentRequests),
+		maxConcurrentWait,
+		waiter,
+		now,
+		queueWait,
+	)
+}
+
+// NewSlotLimiter is NewConcurrencyLimiter admitting against a slot from a
+// SlotRegistry instead of one of its own. The slot carries the cap and is
+// read on every admission, so the limiter of a replaced handler tree follows
+// the reloaded cap, and an unlimited slot admits everything while still
+// counting it. The remaining parameters are those of NewConcurrencyLimiter.
+func NewSlotLimiter(
+	next http.Handler,
+	provider string,
+	slot *Slot,
+	maxConcurrentWait time.Duration,
+	waiter libtime.WaiterDuration,
+	now func() libtime.DateTime,
+	queueWait QueueWaitObserver,
+) http.Handler {
 	if now == nil {
 		now = realNow
 	}
@@ -120,7 +145,7 @@ func NewConcurrencyLimiter(
 	return &concurrencyLimiter{
 		next:         next,
 		provider:     provider,
-		sem:          make(chan struct{}, maxConcurrentRequests),
+		slot:         slot,
 		wait:         maxConcurrentWait,
 		waiter:       waiter,
 		now:          now,
@@ -133,8 +158,10 @@ func NewConcurrencyLimiter(
 type concurrencyLimiter struct {
 	next     http.Handler
 	provider string
-	sem      chan struct{}
-	wait     time.Duration
+	// slot is what the limiter admits against: its cap, checked against the
+	// count shared with every other limiter of the same slot group.
+	slot *Slot
+	wait time.Duration
 	// waiter times the queue wait (see NewConcurrencyLimiter); never nil.
 	waiter libtime.WaiterDuration
 	// rejectReason is the ccrouter_rejected_total reason recorded when a
@@ -191,7 +218,7 @@ func (l *concurrencyLimiter) observeQueueWait(waited time.Duration) {
 // unchanged and has no limiter, and the pool handler treats a missing
 // counter as 0.
 func (l *concurrencyLimiter) InFlight() int {
-	return len(l.sem)
+	return l.slot.InFlight()
 }
 
 // Available reports whether the limiter has a free slot right now. The
@@ -201,7 +228,7 @@ func (l *concurrencyLimiter) InFlight() int {
 // returns next unchanged and has no limiter, so the pool handler treats a
 // missing Available as free.
 func (l *concurrencyLimiter) Available() bool {
-	return len(l.sem) < cap(l.sem)
+	return l.slot.Available()
 }
 
 // Queued returns the number of requests currently blocked waiting for a
@@ -216,7 +243,7 @@ func (l *concurrencyLimiter) Queued() int {
 }
 
 // ServeHTTP runs entirely in the request goroutine: it acquires a slot
-// from the buffered-channel semaphore, then calls next.ServeHTTP
+// from its slot group, then calls next.ServeHTTP
 // synchronously in the same goroutine, releasing the slot with a defer
 // exactly when the upstream round-trip (including an SSE stream) returns.
 // A slot is never acquired for a client that disconnects while queued, so
@@ -227,12 +254,10 @@ func (l *concurrencyLimiter) Queued() int {
 // slot held enters the waiting path, where it is counted by Queued until
 // it acquires a slot, times out, or its client disconnects.
 func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	select {
-	case l.sem <- struct{}{}:
-		defer func() { <-l.sem }()
+	if l.slot.tryAcquire() {
+		defer l.slot.release()
 		l.next.ServeHTTP(w, r)
 		return
-	default:
 	}
 
 	l.waiters.Add(1)
@@ -242,7 +267,7 @@ func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	queuedAt := l.now().Time()
 
 	// The waiter runs in its own goroutine so the wait can race the
-	// semaphore in one select. waitCtx is cancelled as soon as the select
+	// slot grant in one select. waitCtx is cancelled as soon as the select
 	// returns, so the waiter goroutine ends with the queued phase rather than
 	// outliving it for the length of the upstream round-trip. timedOut is
 	// closed when the wait ended while the queued phase is still live — a
@@ -284,12 +309,14 @@ func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	waiting := l.slot.enqueue()
 	select {
-	case l.sem <- struct{}{}:
+	case <-waiting.granted:
 		cancelWait()
 		l.observeQueueWait(l.now().Time().Sub(queuedAt))
 	case <-timedOut:
 		cancelWait()
+		l.slot.abandon(waiting)
 		l.waiters.Add(-1)
 		l.observeQueueWait(l.now().Time().Sub(queuedAt))
 		writeRateLimited(w, r, 0, l.timeoutReason())
@@ -299,6 +326,7 @@ func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// unserved and unrefused, with nothing written, so the pool can
 		// select again. Like a disconnect, the wait is not observed.
 		cancelWait()
+		l.slot.abandon(waiting)
 		l.waiters.Add(-1)
 		signal.bounced.Store(true)
 		return
@@ -310,6 +338,7 @@ func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// refused by the limiter, so it belongs in neither the queue-wait
 		// distribution nor the rejection counter.
 		cancelWait()
+		l.slot.abandon(waiting)
 		l.waiters.Add(-1)
 		return
 	}
@@ -322,6 +351,6 @@ func (l *concurrencyLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// slot-holders admitted through this path, and InFlight and Queued
 	// would no longer be disjoint.
 	l.waiters.Add(-1)
-	defer func() { <-l.sem }()
+	defer l.slot.release()
 	l.next.ServeHTTP(w, r)
 }

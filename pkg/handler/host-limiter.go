@@ -7,7 +7,6 @@ package handler
 import (
 	"math"
 	"net/http"
-	"sync/atomic"
 	"time"
 
 	libtime "github.com/bborbe/time"
@@ -16,23 +15,20 @@ import (
 // HostLimiter is the one shared concurrency budget for an upstream host
 // (spec 019). The factory builds exactly one per distinct host and wraps
 // every member handler resolving to that host via Wrap, so all of them
-// draw from the same budget. A capped HostLimiter (maxConcurrentRequests
-// > 0) shares one buffered-channel semaphore across every wrapped
-// handler and reuses the concurrency limiter's queue/wait/429 semantics
-// unchanged: excess requests queue for up to maxConcurrentWait, a
-// request still waiting is answered HTTP 429 with the static
-// Anthropic-shaped rate_limit_error body (limiter429Body — no host name,
-// queue depth, or provider name), and a client that disconnects while
-// queued never acquires a slot. The slot is held for the full request,
-// including streaming SSE responses. An unlimited HostLimiter
-// (maxConcurrentRequests <= 0) never queues and never answers 429; its
-// wrapped handlers only count the requests in flight, so InFlight is
-// meaningful for every host.
+// draw from the same budget: one Slot, whose count and cap outlive a config
+// reload when it comes from a SlotRegistry. Every wrapped handler reuses the
+// concurrency limiter's queue/wait/429 semantics unchanged: excess requests
+// queue for up to maxConcurrentWait, a request still waiting is answered
+// HTTP 429 with the static Anthropic-shaped rate_limit_error body
+// (limiter429Body — no host name, queue depth, or provider name), and a
+// client that disconnects while queued never acquires a slot. The slot is
+// held for the full request, including streaming SSE responses. An unlimited
+// host never queues and never answers 429; its requests are only counted, so
+// InFlight is meaningful for every host.
 type HostLimiter struct {
-	sem      chan struct{} // nil when unlimited
-	wait     time.Duration
-	waiter   libtime.WaiterDuration
-	inFlight atomic.Int32 // in-flight count, used only when unlimited
+	slot   *Slot
+	wait   time.Duration
+	waiter libtime.WaiterDuration
 }
 
 // NewHostLimiter returns the shared budget for one upstream host.
@@ -45,16 +41,26 @@ func NewHostLimiter(
 	maxConcurrentWait time.Duration,
 	waiter libtime.WaiterDuration,
 ) *HostLimiter {
+	return NewSlotHostLimiter(
+		newStandaloneSlot(maxConcurrentRequests),
+		maxConcurrentWait,
+		waiter,
+	)
+}
+
+// NewSlotHostLimiter is NewHostLimiter drawing from a slot of a
+// SlotRegistry, which carries the host's cap and in-flight count.
+func NewSlotHostLimiter(
+	slot *Slot,
+	maxConcurrentWait time.Duration,
+	waiter libtime.WaiterDuration,
+) *HostLimiter {
 	if waiter == nil {
 		// Same guard as NewConcurrencyLimiter: a nil waiter panics in the
 		// waiter goroutine, outside net/http's recover.
 		waiter = libtime.NewWaiterDuration()
 	}
-	h := &HostLimiter{wait: maxConcurrentWait, waiter: waiter}
-	if maxConcurrentRequests > 0 {
-		h.sem = make(chan struct{}, maxConcurrentRequests)
-	}
-	return h
+	return &HostLimiter{slot: slot, wait: maxConcurrentWait, waiter: waiter}
 }
 
 // Wrap returns next guarded by this host's shared budget. Every handler
@@ -63,7 +69,7 @@ func NewHostLimiter(
 // The returned limiter reuses the concurrencyLimiter type but is built as a
 // raw literal rather than through NewConcurrencyLimiter. Wrap is called once
 // per upstream member, so each returned wrapper carries its own provider
-// label while the semaphore it draws from is shared across every provider
+// label while the slot it draws from is shared across every provider
 // resolving to that host. queueWait is the same ccrouter_queue_wait_seconds
 // histogram the member limiter observes, so a request refused after waiting
 // for a host slot is attributed to the provider it routed to — the same
@@ -79,13 +85,10 @@ func (h *HostLimiter) Wrap(
 	provider string,
 	queueWait QueueWaitObserver,
 ) http.Handler {
-	if h.sem == nil {
-		return &hostInFlightCounter{next: next, inFlight: &h.inFlight}
-	}
 	return &concurrencyLimiter{
 		next:         next,
 		provider:     provider,
-		sem:          h.sem,
+		slot:         h.slot,
 		wait:         h.wait,
 		waiter:       h.waiter,
 		now:          realNow,
@@ -97,36 +100,16 @@ func (h *HostLimiter) Wrap(
 // Limit returns the host's shared budget (maxConcurrentRequests), or +Inf
 // for an unlimited host. It backs ccrouter_upstream_limit{host}.
 func (h *HostLimiter) Limit() float64 {
-	if h.sem == nil {
+	limit := h.slot.Limit()
+	if limit <= 0 {
 		return math.Inf(1)
 	}
-	return float64(cap(h.sem))
+	return float64(limit)
 }
 
-// InFlight returns the host's current in-flight request count: the
-// shared semaphore's occupancy when capped, the live in-flight count
-// when unlimited.
+// InFlight returns the host's current in-flight request count, requests
+// still running on a handler tree a reload replaced included. After a
+// reload lowers the cap it can exceed Limit until enough of them finish.
 func (h *HostLimiter) InFlight() int {
-	if h.sem != nil {
-		return len(h.sem)
-	}
-	return int(h.inFlight.Load())
-}
-
-// hostInFlightCounter is the unlimited-host wrapper: it counts the
-// requests passing through without queueing, timing out, or rewriting
-// the response. It runs in the request goroutine and does not wrap w, so
-// SSE flushing is untouched.
-type hostInFlightCounter struct {
-	next     http.Handler
-	inFlight *atomic.Int32
-}
-
-// ServeHTTP increments the host's in-flight count, forwards the request,
-// and decrements on return. The defer guarantees the count is released
-// even if next panics.
-func (c *hostInFlightCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c.inFlight.Add(1)
-	defer c.inFlight.Add(-1)
-	c.next.ServeHTTP(w, r)
+	return h.slot.InFlight()
 }

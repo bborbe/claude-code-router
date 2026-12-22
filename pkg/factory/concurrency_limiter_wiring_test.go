@@ -18,6 +18,7 @@ import (
 
 	"github.com/bborbe/claude-code-router/pkg"
 	"github.com/bborbe/claude-code-router/pkg/factory"
+	"github.com/bborbe/claude-code-router/pkg/handler"
 )
 
 var _ = Describe("CreateRouterFromConfig concurrency limiter wiring", func() {
@@ -178,8 +179,9 @@ var _ = Describe("CreateRouterFromConfig concurrency limiter wiring", func() {
 	)
 
 	It(
-		"rebuilds the limiter with the new cap on a fresh CreateRouterFromConfig (SIGHUP path)",
+		"carries the member count into a fresh CreateRouterFromConfig (SIGHUP path)",
 		func() {
+			slots := factory.WithSlotRegistry(handler.NewSlotRegistry())
 			cfg1 := makeConfig(pkg.Provider{
 				Upstream:                 srv.URL,
 				Models:                   []string{"m*"},
@@ -190,6 +192,7 @@ var _ = Describe("CreateRouterFromConfig concurrency limiter wiring", func() {
 				context.Background(),
 				cfg1,
 				isolatedRegistry(),
+				slots,
 			)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -215,6 +218,7 @@ var _ = Describe("CreateRouterFromConfig concurrency limiter wiring", func() {
 				context.Background(),
 				cfg2,
 				isolatedRegistry(),
+				slots,
 			)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -223,7 +227,9 @@ var _ = Describe("CreateRouterFromConfig concurrency limiter wiring", func() {
 			recD := httptest.NewRecorder()
 			doneD := serveAsync(handler2, recD, newMessagesRequest("m4"))
 			Eventually(func() int32 { return atomic.LoadInt32(&inFlight) }, "1s", "10ms").
-				Should(BeNumerically("==", 3), "handler2 caps at 2: A (handler1) + C + D in flight")
+				Should(BeNumerically("==", 2), "the raised cap admits one more request")
+			Consistently(func() int32 { return atomic.LoadInt32(&inFlight) }, "300ms", "30ms").
+				Should(BeNumerically("==", 2), "old and new tree together must hold the new cap")
 
 			closeOnce.Do(func() { close(release) })
 			Eventually(doneA, "1s").Should(BeClosed())
