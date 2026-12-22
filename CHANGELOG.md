@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.71.1
 
 - fix: keep concurrency counts across a SIGHUP reload — requests still running on the replaced handler tree count against the new `maxConcurrentRequests` / `upstreamHostLimits` caps, and requests queued before the reload follow the new cap, so a reload no longer sends the upstream up to twice the cap
 - fix: members of one provider with the same `upstream` and token share one in-flight count, each checked against its own `maxConcurrentRequests`, so a time-window switch (e.g. night to day member) no longer exceeds the active member's cap; such members eligible at the same time no longer add up their caps
