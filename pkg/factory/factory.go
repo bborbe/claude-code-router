@@ -6,6 +6,7 @@ package factory
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/bborbe/errors"
@@ -42,6 +44,7 @@ type routerOptions struct {
 	currentDateTime   libtime.CurrentDateTimeGetter
 	waiterDuration    libtime.WaiterDuration
 	frontendFS        fs.FS
+	slotRegistry      *handler.SlotRegistry
 }
 
 // WithFrontendFS overrides the embedded frontend build the root page
@@ -85,6 +88,16 @@ func WithWaiterDuration(waiter libtime.WaiterDuration) RouterOptionFunc {
 	}
 }
 
+// WithSlotRegistry sets the registry that owns the host and member in-flight
+// counts. Passing the same registry to every CreateRouterFromConfig call is
+// what keeps requests still running on an old handler tree counted after a
+// SIGHUP reload. Defaults to a fresh registry, i.e. counts start at zero.
+func WithSlotRegistry(registry *handler.SlotRegistry) RouterOptionFunc {
+	return func(o *routerOptions) {
+		o.slotRegistry = registry
+	}
+}
+
 // CreateServer loads the config at configPath, wires the model router
 // + per-provider proxies, and returns a run.Func that starts the HTTP
 // listener with graceful shutdown on ctx cancel.
@@ -112,7 +125,10 @@ func CreateServerWithFrontend(
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "load config")
 	}
-	router, err := CreateRouterFromConfig(ctx, cfg, WithFrontendFS(dist))
+	// One registry for the life of the process: every reloaded handler tree
+	// admits against the counts of the trees before it.
+	slots := WithSlotRegistry(handler.NewSlotRegistry())
+	router, err := CreateRouterFromConfig(ctx, cfg, WithFrontendFS(dist), slots)
 	if err != nil {
 		return nil, errors.Wrapf(ctx, err, "build router")
 	}
@@ -135,6 +151,7 @@ func CreateServerWithFrontend(
 				cfg,
 				WithMetricsRegisterer(NewReloadRegistry()),
 				WithFrontendFS(dist),
+				slots,
 			)
 		},
 	)
@@ -280,6 +297,25 @@ func coldGateHandler(
 	)
 }
 
+// newRouterOptions returns the production defaults with opts applied.
+func newRouterOptions(ctx context.Context, opts []RouterOptionFunc) (*routerOptions, error) {
+	o := &routerOptions{
+		metricsRegisterer: prometheus.DefaultRegisterer,
+		currentDateTime:   libtime.NewCurrentDateTime(),
+		waiterDuration:    libtime.NewWaiterDuration(),
+		slotRegistry:      handler.NewSlotRegistry(),
+	}
+	for _, opt := range opts {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		opt(o)
+	}
+	return o, nil
+}
+
 // CreateRouterFromConfig builds the HTTP handler tree from a parsed
 // config: per-provider upstream pools (each member its own reverse proxy,
 // token-swap transport, and concurrency limiter), a model-name dispatcher
@@ -295,26 +331,17 @@ func CreateRouterFromConfig(
 	cfg *pkg.Config,
 	opts ...RouterOptionFunc,
 ) (http.Handler, error) {
-	o := &routerOptions{
-		metricsRegisterer: prometheus.DefaultRegisterer,
-		currentDateTime:   libtime.NewCurrentDateTime(),
-		waiterDuration:    libtime.NewWaiterDuration(),
-	}
-	for _, opt := range opts {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-		opt(o)
+	o, err := newRouterOptions(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
 	providerHandlers := make(map[string]http.Handler, len(cfg.Providers))
 	// Per-provider concurrency state consumed by the model-pool closures
-	// (spec 013): upCaps records each upstream's MaxConcurrentRequests and
-	// upInFlight each upstream's live in-flight counter (nil for uncapped
+	// (spec 013): upFree records each upstream's live free-slot predicate and
+	// upInFlight each upstream's live in-flight counter (both nil for uncapped
 	// members), both keyed by provider name and indexed identically to the
 	// provider's upstream list.
-	upCaps := make(map[string][]int, len(cfg.Providers))
+	upFree := make(map[string][]func() bool, len(cfg.Providers))
 	upInFlight := make(map[string][]func() int, len(cfg.Providers))
 	// upQueued is the queued counterpart of upInFlight: each provider's
 	// per-member count of requests blocked waiting for a member slot, nil
@@ -334,6 +361,9 @@ func CreateRouterFromConfig(
 	// across providers and across pool members — is wrapped by the same
 	// instance, so they draw from one budget.
 	hostLimiters := make(map[string]*handler.HostLimiter)
+	// The caps this config puts in force, committed only once the tree is
+	// complete, so a failed reload changes nothing for the running tree.
+	slotPlan := o.slotRegistry.Plan()
 	var routes []handler.ModelRoute
 
 	// Metrics must exist before the per-provider loop so the throttle gate
@@ -382,11 +412,12 @@ func CreateRouterFromConfig(
 			o.waiterDuration,
 			queueWait,
 			hostLimiters,
+			slotPlan,
 		)
 		if err != nil {
 			return nil, err
 		}
-		upCaps[name] = caps
+		upFree[name] = memberFrees(members)
 		upInFlight[name] = inflights
 		upQueued[name] = queueds
 		upLimits[name] = func() float64 { return handler.ProviderLimit(members, caps) }
@@ -485,7 +516,7 @@ func CreateRouterFromConfig(
 	// guarantees the provider exists; the lookup failure is a defensive
 	// safety net for direct CreateRouterFromConfig callers that bypass
 	// Load.
-	modelPools, err := buildModelPools(ctx, cfg.ModelPools, providerHandlers, upCaps, upInFlight)
+	modelPools, err := buildModelPools(ctx, cfg.ModelPools, providerHandlers, upFree, upInFlight)
 	if err != nil {
 		return nil, err
 	}
@@ -537,6 +568,7 @@ func CreateRouterFromConfig(
 		}
 	}
 	mux := buildMux(modelRouter, gatherer, cfg.Trace, authKeys, slotLoad, o.frontendFS)
+	slotPlan.Commit()
 	return mux, nil
 }
 
@@ -577,6 +609,7 @@ func buildUpstreamMembers(
 	waiter libtime.WaiterDuration,
 	queueWait handler.QueueWaitObserver,
 	hostLimiters map[string]*handler.HostLimiter,
+	slotPlan *handler.SlotPlan,
 ) ([]handler.UpstreamMember, []int, []func() int, []func() int, error) {
 	upstreams := prov.UpstreamList()
 	codexTokens, err := createCodexTokenSource(ctx, name, prov)
@@ -587,7 +620,7 @@ func buildUpstreamMembers(
 	caps := make([]int, 0, len(upstreams))
 	inflights := make([]func() int, 0, len(upstreams))
 	queueds := make([]func() int, 0, len(upstreams))
-	for _, up := range upstreams {
+	for i, up := range upstreams {
 		select {
 		case <-ctx.Done():
 			return nil, nil, nil, nil, ctx.Err()
@@ -603,15 +636,7 @@ func buildUpstreamMembers(
 				up.Upstream,
 			)
 		}
-		// Effective outbound token (spec 015): the member's own token wins (for
-		// legacy single-upstream configs normalizeUpstreams/UpstreamList already
-		// copied the provider-level token onto this member), else the top-level
-		// default_token, else empty — an empty effective token keeps the
-		// auth-swap no-op contract (client Authorization passes through).
-		token := up.Token
-		if token == "" {
-			token = defaultToken
-		}
+		token := memberToken(up, defaultToken, codexTokens)
 		// Auth-swap OUTER, logging INNER: the V(3) [upstream.headers] line (inside
 		// the logging roundtripper) must reflect the SWAPPED outbound
 		// Authorization — the operator evidence of which effective token went out
@@ -621,10 +646,13 @@ func buildUpstreamMembers(
 		// unchanged (passthrough), identical to today's no-op wiring.
 		transport := buildMemberTransport(upstream, token, codexTokens)
 		proxy := handler.NewAnthropicProxyHandler(upstream, transport)
-		memberHandler := handler.NewConcurrencyLimiter(
+		memberHandler := handler.NewSlotLimiter(
 			proxy,
 			name,
-			up.MaxConcurrentRequests,
+			slotPlan.Slot(
+				memberSlotKey(name, i, up.Upstream, token),
+				up.MaxConcurrentRequests,
+			),
 			resolveMaxConcurrentWait(up.MaxConcurrentWaitSeconds),
 			waiter,
 			now.Now,
@@ -635,8 +663,7 @@ func buildUpstreamMembers(
 		// selection and the exported dispatched/queued gauges read the
 		// MEMBER's occupancy, not the host's, so a request waiting for a host
 		// slot is attributed to no provider.
-		inFlight, queued := memberCounters(memberHandler)
-		free := memberFreeSlot(memberHandler)
+		inFlight, queued, free := memberCounters(memberHandler, up.MaxConcurrentRequests)
 		// Host cap OUTSIDE the per-member limiter (spec 019): a request takes
 		// its host slot first, then its member slot.
 		memberHandler = hostLimiterFor(
@@ -644,6 +671,7 @@ func buildUpstreamMembers(
 			hostLimits,
 			pkg.UpstreamHostKey(upstream),
 			waiter,
+			slotPlan,
 		).Wrap(memberHandler, name, queueWait)
 		caps = append(caps, up.MaxConcurrentRequests)
 		inflights = append(inflights, inFlight)
@@ -661,6 +689,38 @@ func buildUpstreamMembers(
 		})
 	}
 	return members, caps, inflights, queueds, nil
+}
+
+// memberToken returns a member's effective outbound token (spec 015): the
+// member's own token wins (for legacy single-upstream configs
+// normalizeUpstreams/UpstreamList already copied the provider-level token
+// onto this member), else the top-level default_token, else empty — an empty
+// effective token keeps the auth-swap no-op contract (client Authorization
+// passes through). A codex member always gets the empty token: it
+// authenticates by its OAuth file and never sends this one.
+func memberToken(up pkg.Upstream, defaultToken string, codexTokens codex.TokenSource) string {
+	if codexTokens != nil {
+		return ""
+	}
+	if up.Token != "" {
+		return up.Token
+	}
+	return defaultToken
+}
+
+// memberSlotKey names the in-flight count a pool member shares. Members of
+// one provider with the same upstream and token share one count, because the
+// upstream enforces its limit per key owner no matter which member (e.g. the
+// day or the night one) sent the request. A member without a token passes the
+// client's own credential through, so it keeps a count of its own, found
+// again after a reload by its position. The token enters the key only as a
+// digest, so the key can never leak it.
+func memberSlotKey(provider string, index int, upstream, token string) string {
+	owner := fmt.Sprintf("index:%d", index)
+	if token != "" {
+		owner = fmt.Sprintf("token:%x", sha256.Sum256([]byte(token)))
+	}
+	return strings.Join([]string{"member", provider, upstream, owner}, "\x00")
 }
 
 // buildSlotTargets returns the live page's static per-member descriptions
@@ -727,32 +787,26 @@ func createCodexTokenSource(
 	), nil
 }
 
-// memberCounters returns a member handler's in-flight and queued counter
-// functions, either of which is nil when the member has no limiter: the
-// maxConcurrentRequests <= 0 no-op path returns next unchanged, so the
-// assertions miss and every reader treats a missing counter as 0. Both are
-// read from the handler as passed in — the caller captures them BEFORE
-// wrapping the host limiter outside — so they report the member's own
-// occupancy rather than the shared host's.
-func memberCounters(memberHandler http.Handler) (inFlight func() int, queued func() int) {
-	if limiter, ok := memberHandler.(interface{ InFlight() int }); ok {
-		inFlight = limiter.InFlight
+// memberCounters returns a capped member's live in-flight count, queued
+// count and free-slot predicate. All three are nil for an uncapped member:
+// it is counted, because a later reload may cap it, but every reader treats
+// a missing counter as 0 and a missing predicate as free. They are read from
+// the handler as passed in — the caller captures them BEFORE wrapping the
+// host limiter outside — so they report the member's own occupancy rather
+// than the shared host's.
+func memberCounters(
+	memberHandler http.Handler,
+	limit int,
+) (inFlight func() int, queued func() int, free func() bool) {
+	limiter, ok := memberHandler.(interface {
+		InFlight() int
+		Queued() int
+		Available() bool
+	})
+	if !ok || limit <= 0 {
+		return nil, nil, nil
 	}
-	if limiter, ok := memberHandler.(interface{ Queued() int }); ok {
-		queued = limiter.Queued
-	}
-	return inFlight, queued
-}
-
-// memberFreeSlot returns the member limiter's live free-slot predicate, or
-// nil for an uncapped member (NewConcurrencyLimiter returns next unchanged
-// when maxConcurrentRequests <= 0, so no limiter exists and the pool
-// handler treats the member as free).
-func memberFreeSlot(memberHandler http.Handler) func() bool {
-	if limiter, ok := memberHandler.(interface{ Available() bool }); ok {
-		return limiter.Available
-	}
-	return nil
+	return limiter.InFlight, limiter.Queued, limiter.Available
 }
 
 // registerUpstreamInFlight registers the ccrouter_upstream_inflight{host}
@@ -818,13 +872,14 @@ func hostLimiterFor(
 	limits map[string]pkg.HostLimit,
 	hostKey string,
 	waiter libtime.WaiterDuration,
+	slotPlan *handler.SlotPlan,
 ) *handler.HostLimiter {
 	if limiter, ok := hostLimiters[hostKey]; ok {
 		return limiter
 	}
 	limit := limits[hostKey]
-	limiter := handler.NewHostLimiter(
-		limit.MaxConcurrentRequests,
+	limiter := handler.NewSlotHostLimiter(
+		slotPlan.Slot("host\x00"+hostKey, limit.MaxConcurrentRequests),
 		resolveMaxConcurrentWait(limit.MaxConcurrentWaitSeconds),
 		waiter,
 	)
@@ -835,7 +890,7 @@ func hostLimiterFor(
 // buildModelPools builds the runtime model-pool table from config: for each
 // pool name it resolves every member's provider handler (defensive —
 // Config.Validate guarantees existence) and wires the InFlight/Saturated
-// closures from the provider's per-upstream caps and in-flight counters, so
+// closures from the provider's per-upstream slots, so
 // overflow and least-loaded selection read real production load. Extracted
 // from CreateRouterFromConfig to keep that function's complexity under the
 // maintidx gate.
@@ -843,7 +898,7 @@ func buildModelPools(
 	ctx context.Context,
 	cfgModelPools map[string][]pkg.ModelPoolMember,
 	providerHandlers map[string]http.Handler,
-	upCaps map[string][]int,
+	upFree map[string][]func() bool,
 	upInFlight map[string][]func() int,
 ) (map[string]*handler.ModelPool, error) {
 	modelPools := make(map[string]*handler.ModelPool, len(cfgModelPools))
@@ -860,7 +915,7 @@ func buildModelPools(
 				return nil, ctx.Err()
 			default:
 			}
-			member, err := buildPoolMember(ctx, name, m, providerHandlers, upCaps, upInFlight)
+			member, err := buildPoolMember(ctx, name, m, providerHandlers, upFree, upInFlight)
 			if err != nil {
 				return nil, err
 			}
@@ -877,7 +932,7 @@ func buildModelPools(
 
 // buildPoolMember resolves one configured pool member to its runtime form:
 // the provider's request handler plus the InFlight/Saturated closures that
-// read the provider's per-upstream caps and in-flight counters, so overflow
+// read the provider's per-upstream slots, so overflow
 // and least-loaded selection see real production load. The provider lookup
 // is defensive — Config.Validate guarantees it exists.
 func buildPoolMember(
@@ -885,7 +940,7 @@ func buildPoolMember(
 	poolName string,
 	m pkg.ModelPoolMember,
 	providerHandlers map[string]http.Handler,
-	upCaps map[string][]int,
+	upFree map[string][]func() bool,
 	upInFlight map[string][]func() int,
 ) (handler.ModelPoolMember, error) {
 	providerHandler, ok := providerHandlers[m.Provider]
@@ -895,7 +950,7 @@ func buildPoolMember(
 			poolName, m.Provider,
 		))
 	}
-	caps := upCaps[m.Provider]
+	frees := upFree[m.Provider]
 	inflights := upInFlight[m.Provider]
 	return handler.ModelPoolMember{
 		Provider: m.Provider,
@@ -907,7 +962,7 @@ func buildPoolMember(
 			return sumInFlight(inflights)
 		},
 		Saturated: func() bool {
-			return providerSaturated(caps, inflights)
+			return providerSaturated(frees)
 		},
 	}, nil
 }
@@ -924,15 +979,26 @@ func sumInFlight(inflights []func() int) int {
 	return total
 }
 
-// providerSaturated reports whether a provider is at capacity: every capped
-// upstream is at its cap, and a single uncapped upstream makes it never
-// saturated.
-func providerSaturated(caps []int, inflights []func() int) bool {
-	if len(caps) == 0 {
+// memberFrees returns each member's free-slot predicate, indexed like
+// members and nil for an uncapped one.
+func memberFrees(members []handler.UpstreamMember) []func() bool {
+	frees := make([]func() bool, len(members))
+	for i := range members {
+		frees[i] = members[i].Free
+	}
+	return frees
+}
+
+// providerSaturated reports whether a provider is at capacity: no capped
+// upstream has a free slot, and a single uncapped upstream makes it never
+// saturated. It asks for a free slot rather than comparing each member's own
+// count with its cap, because members sharing a key also fill each other.
+func providerSaturated(frees []func() bool) bool {
+	if len(frees) == 0 {
 		return false
 	}
-	for i, cap := range caps {
-		if cap <= 0 || inflights[i] == nil || inflights[i]() < cap {
+	for _, free := range frees {
+		if free == nil || free() {
 			return false
 		}
 	}

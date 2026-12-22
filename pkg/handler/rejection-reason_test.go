@@ -166,13 +166,13 @@ var _ = Describe("Rejection reason", func() {
 				// HostLimiter.Wrap builds the type as a literal; a future literal
 				// that forgot the field must still attribute its timeout to the
 				// router, never leave it unclaimed (which reads as "upstream").
-				sem := make(chan struct{}, 1)
-				sem <- struct{}{} // every slot held, so the request queues
+				held := newStandaloneSlot(1)
+				Expect(held.tryAcquire()).To(BeTrue()) // every slot held, so the request queues
 				limiter := &concurrencyLimiter{
 					next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						Fail("a timed-out request must never reach next")
 					}),
-					sem:  sem,
+					slot: held,
 					wait: stdtime.Second,
 					// The wait completes at once: no real timer runs.
 					waiter: libtime.WaiterDurationFunc(
