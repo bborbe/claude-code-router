@@ -6,7 +6,7 @@ Please choose versions by [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
-- name the new code folder in Dockerfile, Makefile.docker and docs
+- docs: name the new code folder in Dockerfile, Makefile.docker and docs
 
 ## v0.71.2
 
