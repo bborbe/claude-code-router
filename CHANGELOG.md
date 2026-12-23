@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- name the new code folder in Dockerfile, Makefile.docker and docs
+
 ## v0.71.2
 
 - fix: keep the cold-start gate's state across a SIGHUP reload — established sessions stay warm, cold prefill still running counts against the budget, and the new-session rate is not refilled, so a reload no longer answers running sessions with `cold_start` 429s
