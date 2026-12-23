@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.71.3
 
 - docs: name the new code folder in Dockerfile, Makefile.docker and docs
 
