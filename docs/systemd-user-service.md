@@ -16,7 +16,7 @@ Use this setup when you want `claude-code-router` running continuously in the ba
 Install the binary onto your `PATH`:
 
 ```bash
-cd ~/Documents/workspaces/claude-code-router
+cd $HOME/code/claude-code-router
 make install
 ```
 
@@ -142,7 +142,7 @@ Append the `clauder` shell function to your shell rc — see [the `clauder` sect
 ## 6. Upgrade flow
 
 ```bash
-cd ~/Documents/workspaces/claude-code-router
+cd $HOME/code/claude-code-router
 git pull
 make install
 systemctl --user restart claude-code-router.service

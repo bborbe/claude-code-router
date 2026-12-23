@@ -16,7 +16,7 @@ Use this setup when you want `claude-code-router` running continuously in the ba
 Install the binary onto your `PATH`:
 
 ```bash
-cd ~/Documents/workspaces/claude-code-router
+cd $HOME/code/claude-code-router
 make install
 ```
 
@@ -185,7 +185,7 @@ Append the `clauder` shell function to your shell rc — see [the `clauder` sect
 ## 5. Upgrade flow
 
 ```bash
-cd ~/Documents/workspaces/claude-code-router
+cd $HOME/code/claude-code-router
 git pull
 make install
 launchctl kickstart -k gui/$(id -u)/de.bborbe.claude-code-router
@@ -211,7 +211,7 @@ Use when you have a fix in a feature worktree that you want **running on this Ma
 
 ```bash
 # 1. Build + install from the FEATURE worktree
-cd ~/Documents/workspaces/claude-code-router-<feature>
+cd $HOME/code/claude-code-router-<feature>
 make install
 
 # 2. Confirm the binary actually updated (mtime should be seconds-fresh)
@@ -231,10 +231,10 @@ The hotfix supersedes itself on the next upgrade (`git pull && make install` fro
 **Rollback to a released tag:**
 
 ```bash
-git -C ~/Documents/workspaces/claude-code-router checkout v0.12.0
-make -C ~/Documents/workspaces/claude-code-router install
+git -C $HOME/code/claude-code-router checkout v0.12.0
+make -C $HOME/code/claude-code-router install
 launchctl kickstart -k gui/$(id -u)/de.bborbe.claude-code-router
-git -C ~/Documents/workspaces/claude-code-router checkout master   # return master to HEAD
+git -C $HOME/code/claude-code-router checkout master   # return master to HEAD
 ```
 
 ## Troubleshooting

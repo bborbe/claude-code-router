@@ -1,5 +1,5 @@
 # Docker build/upload/buca targets — canonical block, see
-# ~/Documents/workspaces/coding/docs/go-dockerfile-guide.md
+# $HOME/code/coding/docs/go-dockerfile-guide.md
 # SERVICE must be set by the including Makefile.
 
 DOCKER_REGISTRY ?= docker.io
