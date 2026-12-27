@@ -29,7 +29,7 @@ Measured on 2026-12-27 on a laptop router (v0.71.3): while the machine slept, cl
 
 ## Consequence
 
-A permanently misspelled upstream host is a DNS lookup error, so it never opens the breaker. Clients keep getting the 502 and the log names the failed lookup.
+A permanently misspelled upstream host is a DNS lookup error, and a switched-off machine on the router's own LAN can be reported as `no route to host`. Neither opens the breaker. Clients keep getting the 502 and the log names the error.
 
 ## Non-goals
 
