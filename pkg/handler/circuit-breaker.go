@@ -43,15 +43,16 @@ var breakerStateLabels = []string{"closed", "open", "half_open"}
 // NewCircuitBreaker returns a handler that, when failureThreshold > 0,
 // counts consecutive upstream failures for the wrapped provider and opens
 // the breaker once the count reaches the threshold (spec 020): while open,
-// every request is answered HTTP 429 with the existing static
-// Anthropic-shaped rate_limit_error body and an integer Retry-After header
+// every request is answered HTTP 429 with a static Anthropic-shaped
+// rate_limit_error body (breakerOpen429Body) and an integer Retry-After header
 // equal to the fixed open period, and the upstream is never invoked. The
 // router never answers a client with a 5xx of its own making. When the open
 // period elapses the breaker admits exactly one probe request while
 // concurrent requests are answered 429; a probe whose response is not a
 // failure closes the breaker and resets the count, and a failing probe
 // reopens it for a further open period. A non-5xx response resets the
-// consecutive-failure count. When failureThreshold <= 0 the wrapper is a
+// consecutive-failure count, and a local network failure changes nothing
+// (spec 023). When failureThreshold <= 0 the wrapper is a
 // no-op and returns next unchanged — the request path is byte-for-byte
 // identical to a release without the breaker (feature-off default).
 //
@@ -139,7 +140,14 @@ func (b *circuitBreaker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if probe {
 		defer b.releaseProbe()
 	}
+	r, network := withLocalNetworkFailureSlot(r)
 	b.next.ServeHTTP(sr, r)
+	if network.failed {
+		// The router had no network, so the response says nothing about the
+		// upstream: neither a failure nor health. A probe is released by the
+		// deferred call and the next request probes instead (spec 023).
+		return
+	}
 	b.observe(sr.status, probe, b.now().Time())
 }
 

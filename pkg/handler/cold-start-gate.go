@@ -273,8 +273,19 @@ func (g *coldStartGate) forwardObserved(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	sr := &statusRecorder{ResponseWriter: w}
+	r, network := withLocalNetworkFailureSlot(r)
 	g.next.ServeHTTP(sr, r)
-	g.bp.ObserveStatus(sr.status)
+	g.observeStatus(sr.status, network)
+}
+
+// observeStatus feeds one response status to the backpressure controller. A
+// local network failure is dropped: it says nothing about the backend's
+// health, so it must not halve the budget (spec 023).
+func (g *coldStartGate) observeStatus(status int, network *localNetworkFailureSlot) {
+	if network.failed {
+		return
+	}
+	g.bp.ObserveStatus(status)
 }
 
 // effectiveBudget returns the cold-prefill budget the gate admits against
@@ -633,9 +644,10 @@ func (g *coldStartGate) forwardCold(w http.ResponseWriter, r *http.Request, esti
 			}
 		},
 	}
+	r, network := withLocalNetworkFailureSlot(r)
 	g.next.ServeHTTP(rec, r)
 	if sr != nil {
-		g.bp.ObserveStatus(sr.status)
+		g.observeStatus(sr.status, network)
 	}
 }
 

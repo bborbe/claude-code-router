@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
+- fix: a request refused by the open circuit breaker is told `upstream is currently unavailable, please retry later` instead of `too many concurrent requests`; status 429 and `Retry-After` are unchanged
+- fix: a local network failure (DNS lookup error, no route) no longer opens the circuit breaker or shrinks the cold-prefill budget, so the first request after the network returns is forwarded; the log names it `local network error` instead of `upstream error`
+
 ## v0.71.3
 
 - docs: name the new code folder in Dockerfile, Makefile.docker and docs
