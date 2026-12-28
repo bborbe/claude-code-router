@@ -9,25 +9,30 @@ Local HTTP router for Claude Code. Forwards `/v1/*` requests to one of several L
 
 ## Install
 
-1. Install the binary onto your `PATH` — Homebrew (recommended, macOS):
+1. Install the binary onto your `PATH`.
+
+   With Homebrew, on macOS and Linux:
 
    ```bash
-   brew install bborbe/tap/claude-code-router
+   brew install --cask bborbe/tap/claude-code-router
    ```
 
-   Or build from source (dev path):
+   Linux without Homebrew, from the release archive (the commands are in [docs/systemd-user-service.md](docs/systemd-user-service.md#1-install-the-binary)). Archives for `linux` and `darwin`, each `amd64` and `arm64`, are on the [releases page](https://github.com/bborbe/claude-code-router/releases/latest).
+
+   From source (needs Go and Node.js):
 
    ```bash
    make install
    ```
 
-   Drops `claude-code-router` into `$(go env GOPATH)/bin/`.
+   Drops `claude-code-router` into `$(go env GOPATH)/bin/`. Do not use a plain `go install`: it skips the frontend build, so the `/slots` page answers 503.
 
 2. Create the config at `~/.config/claude-code-router/config.yaml` (XDG; falls back to the legacy `~/.claude-code-router/config.yaml` if that's the only one present):
 
    ```bash
    mkdir -p ~/.config/claude-code-router
-   cp docs/config.example.yaml ~/.config/claude-code-router/config.yaml
+   curl -fsSL -o ~/.config/claude-code-router/config.yaml \
+     https://raw.githubusercontent.com/bborbe/claude-code-router/master/docs/config.example.yaml
    chmod 600 ~/.config/claude-code-router/config.yaml
    # then edit the file, paste real provider tokens
    ```
