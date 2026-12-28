@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 Please choose versions by [Semantic Versioning](http://semver.org/).
 
-## Unreleased
+## v0.71.5
 
 - docs: describe the Linux install with Homebrew or from the release archive, and use the Homebrew binary and `~/.config` paths in the service guides
 
