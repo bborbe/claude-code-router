@@ -62,6 +62,11 @@ const StatusClientClosedRequest = 499
 // internal error details (IPs, TLS handshake failures, connection
 // strings) are not leaked.
 //
+// A failure of the router's own network (DNS lookup, no route) gets the same
+// 502, but is logged as a local network error and recorded on the request, so
+// the circuit breaker and TTFT backpressure do not blame the upstream for it
+// (spec 023).
+//
 // A client that aborts the request (Claude Code on Esc or an interrupted
 // run) surfaces here as context.Canceled. That is not an upstream failure:
 // it is answered with 499 Client Closed Request, logged at info level, and
@@ -81,7 +86,17 @@ func NewAnthropicProxyHandler(upstream *url.URL, transport http.RoundTripper) ht
 				resp.WriteHeader(StatusClientClosedRequest)
 				return
 			}
-			glog.Errorf("[proxy] %s %s -> upstream error: %v", req.Method, req.URL.Path, err)
+			if isLocalNetworkError(err) {
+				recordLocalNetworkFailure(req)
+				glog.Errorf(
+					"[proxy] %s %s -> local network error: %v",
+					req.Method,
+					req.URL.Path,
+					err,
+				)
+			} else {
+				glog.Errorf("[proxy] %s %s -> upstream error: %v", req.Method, req.URL.Path, err)
+			}
 			resp.WriteHeader(http.StatusBadGateway)
 			_, _ = resp.Write([]byte("upstream unavailable"))
 		},

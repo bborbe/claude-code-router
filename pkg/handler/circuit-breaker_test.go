@@ -3,7 +3,7 @@
 // license that can be found in the LICENSE file.
 
 // Circuit breaker specs (spec 020): a consecutive-upstream-failure gate that
-// opens at the configured threshold, answers 429 with the shared static body
+// opens at the configured threshold, answers 429 with its own static body
 // and a 30s Retry-After while open, admits exactly one half-open probe after
 // the fixed open period, and closes on a healthy probe. Rows drive the
 // injected clock so an open period never sleeps wall-clock.
@@ -26,6 +26,10 @@ import (
 
 	"github.com/bborbe/claude-code-router/pkg/handler"
 )
+
+// expectedBreaker429Body is the static body of a request the open breaker
+// refuses (spec 023, superseding spec 020's reuse of the shared body).
+const expectedBreaker429Body = `{"type":"error","error":{"type":"rate_limit_error","message":"upstream is currently unavailable, please retry later"}}`
 
 // breakerStateOf returns the breaker's state label. h must be a real breaker;
 // the disabled path returns next unchanged and has no breaker.
@@ -157,7 +161,7 @@ var _ = Describe("CircuitBreaker", func() {
 			rec := httptest.NewRecorder()
 			cb.ServeHTTP(rec, newMessagesRequest())
 			Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
-			Expect(rec.Body.String()).To(Equal(expected429Body))
+			Expect(rec.Body.String()).To(Equal(expectedBreaker429Body))
 			Expect(rec.Header().Get("Retry-After")).To(Equal("30"))
 			Expect(stub.entryCount()).To(Equal(5), "the upstream must not be invoked while open")
 		},
@@ -179,7 +183,7 @@ var _ = Describe("CircuitBreaker", func() {
 			rec := httptest.NewRecorder()
 			cb.ServeHTTP(rec, newMessagesRequest())
 			Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
-			Expect(rec.Body.String()).To(Equal(expected429Body))
+			Expect(rec.Body.String()).To(Equal(expectedBreaker429Body))
 			Expect(
 				rec.Code,
 			).To(BeNumerically("<", 500), "the router never answers a 5xx of its own")
@@ -310,7 +314,7 @@ var _ = Describe("CircuitBreaker", func() {
 				rec := httptest.NewRecorder()
 				cb.ServeHTTP(rec, newMessagesRequest())
 				Expect(rec.Code).To(Equal(http.StatusTooManyRequests))
-				Expect(rec.Body.String()).To(Equal(expected429Body))
+				Expect(rec.Body.String()).To(Equal(expectedBreaker429Body))
 			}
 			Expect(stub.entryCount()).To(Equal(3), "exactly one probe reaches the upstream")
 

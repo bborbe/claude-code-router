@@ -22,8 +22,30 @@ import (
 // leaked).
 const limiter429Body = `{"type":"error","error":{"type":"rate_limit_error","message":"too many concurrent requests, please retry"}}`
 
+// breakerOpen429Body is the envelope written when the open circuit breaker
+// refuses a request (spec 023). The cause there is a failing upstream, not
+// load, so the message must not claim too many concurrent requests. It is as
+// static and generic as limiter429Body: no provider name, upstream URL,
+// breaker state, or failure count.
+const breakerOpen429Body = `{"type":"error","error":{"type":"rate_limit_error","message":"upstream is currently unavailable, please retry later"}}`
+
+// rateLimited429Body returns the static body for a router-made 429 refused
+// for reason.
+func rateLimited429Body(reason string) string {
+	if reason == rejectionReasonCircuitOpen {
+		return breakerOpen429Body
+	}
+	return limiter429Body
+}
+
+// isRouterMade429Body reports whether body is one a router gate writes,
+// rather than an upstream's own 429.
+func isRouterMade429Body(body string) bool {
+	return body == limiter429Body || body == breakerOpen429Body
+}
+
 // writeRateLimited answers a request the gate could not admit: HTTP 429 with
-// the static Anthropic-shaped limiter429Body. It never writes a 5xx and never
+// the static Anthropic-shaped body for reason. It never writes a 5xx and never
 // leaks internal state — the body is a fixed constant carrying no queue depth,
 // provider name, upstream URL, or session-identifying value.
 //
@@ -52,7 +74,7 @@ func writeRateLimited(
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 	}
 	w.WriteHeader(http.StatusTooManyRequests)
-	_, _ = w.Write([]byte(limiter429Body))
+	_, _ = w.Write([]byte(rateLimited429Body(reason)))
 }
 
 // NewConcurrencyLimiter returns a handler that caps how many /v1/*

@@ -710,12 +710,12 @@ func (c *retryCaptureWriter) copyHeader() {
 // retryableTooManyRequests reports whether the member's response is an
 // upstream 429 that another member may succeed on. A router-local 429 — the
 // concurrency limiter's queue timeout, the cold-start gate, the circuit
-// breaker, the throttle gate, all of which write limiter429Body — is not
+// breaker, the throttle gate, whose bodies isRouterMade429Body knows — is not
 // retried: those gates are shared by the whole provider, so retrying on
 // another member would only multiply the wait.
 func (c *retryCaptureWriter) retryableTooManyRequests() bool {
 	return c.wrote && c.status == http.StatusTooManyRequests &&
-		c.body.String() != limiter429Body
+		!isRouterMade429Body(c.body.String())
 }
 
 // Flush implements http.Flusher for http.NewResponseController. A buffered
