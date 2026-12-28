@@ -16,11 +16,10 @@ Use this setup when you want `claude-code-router` running continuously in the ba
 Install the binary onto your `PATH`:
 
 ```bash
-cd $HOME/code/claude-code-router
-make install
+brew install --cask bborbe/tap/claude-code-router
 ```
 
-This runs `go install` and drops the binary in `$(go env GOPATH)/bin/claude-code-router` (usually `~/go/bin/claude-code-router`).
+To build from source instead, run `make install` in a checkout. It needs Go and Node.js and installs to `$(go env GOPATH)/bin`.
 
 Verify and note the path:
 
@@ -41,11 +40,11 @@ Create `~/Library/LaunchAgents/de.bborbe.claude-code-router.plist`:
     <string>de.bborbe.claude-code-router</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/YOUR_USER/go/bin/claude-code-router</string>
+        <string>/opt/homebrew/bin/claude-code-router</string>
         <string>-listen</string>
         <string>127.0.0.1:8788</string>
         <string>-config-path</string>
-        <string>/Users/YOUR_USER/.claude-code-router/config.yaml</string>
+        <string>/Users/YOUR_USER/.config/claude-code-router/config.yaml</string>
         <string>-logtostderr</string>
         <string>-v=2</string>
     </array>
@@ -77,7 +76,7 @@ mkdir -m 0700 -p ~/Library/Logs/claude-code-router
 - Upgrading from the old `/tmp/claude-code-router.log` setup: after the reload, delete that file (`rm /tmp/claude-code-router.log`). It is world-readable and holds request bodies.
 
 - Replace the binary path with the output of `command -v claude-code-router`.
-- Replace `/Users/YOUR_USER/.claude-code-router/config.yaml` with your actual home path — `launchd does NOT expand ~`, so absolute paths everywhere.
+- Replace `/Users/YOUR_USER/.config/claude-code-router/config.yaml` with your actual home path — `launchd does NOT expand ~`, so absolute paths everywhere.
 - The config file MUST exist before bootstrapping the service — copy [`docs/config.example.yaml`](../docs/config.example.yaml) and paste real provider tokens (see [docs/config.md](config.md)).
 
 Load and start the service:
@@ -148,14 +147,14 @@ launchd never rotates `StandardErrorPath`. Use the system `newsyslog`, which alr
 #!/bin/bash
 set -euo pipefail
 echo $$ > "$HOME/Library/Logs/claude-code-router/router.pid"
-exec /Users/YOUR_USER/go/bin/claude-code-router "$@"
+exec /opt/homebrew/bin/claude-code-router "$@"
 ```
 
 ```bash
 chmod 0755 ~/.local/bin/claude-code-router.sh
 ```
 
-Then point the plist at the script: replace the first `ProgramArguments` entry (`/Users/YOUR_USER/go/bin/claude-code-router`) with `/Users/YOUR_USER/.local/bin/claude-code-router.sh`, keep the other arguments, and apply it with the bootout + bootstrap reload from §2. Confirm the pidfile matches the running process:
+Then point the plist at the script: replace the first `ProgramArguments` entry (`/opt/homebrew/bin/claude-code-router`) with `/Users/YOUR_USER/.local/bin/claude-code-router.sh`, keep the other arguments, and apply it with the bootout + bootstrap reload from §2. Confirm the pidfile matches the running process:
 
 ```bash
 cat ~/Library/Logs/claude-code-router/router.pid

@@ -11,63 +11,71 @@ Use this setup when you want `claude-code-router` running continuously in the ba
 - one shared router across all Claude Code sessions
 - logs via `journalctl`
 
-## Prerequisites
+## 1. Install the binary
 
-Install the binary onto your `PATH`:
-
-```bash
-cd $HOME/code/claude-code-router
-make install
-```
-
-This runs `go install` and drops the binary in `$(go env GOPATH)/bin/claude-code-router` (usually `~/go/bin/claude-code-router`).
-
-Verify and note the path:
+With [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux):
 
 ```bash
-command -v claude-code-router
+brew install --cask bborbe/tap/claude-code-router
 ```
 
-## 1. Create the user unit
+The binary is then `/home/linuxbrew/.linuxbrew/bin/claude-code-router`; use that path in `ExecStart` below.
+
+Without Homebrew, download the latest release archive, verify its checksum and install the binary to `~/.local/bin`:
+
+```bash
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+archive="claude-code-router_linux_${arch}.tar.gz"
+url=https://github.com/bborbe/claude-code-router/releases/latest/download
+cd "$(mktemp -d)"
+curl -fsSLO "$url/$archive"
+curl -fsSLO "$url/checksums.txt"
+grep " $archive\$" checksums.txt | sha256sum -c - &&
+  tar -xzf "$archive" claude-code-router &&
+  install -D -m 755 claude-code-router ~/.local/bin/claude-code-router
+~/.local/bin/claude-code-router -version
+```
+
+To build from source instead, run `make install` in a checkout. It needs Go and Node.js and installs to `$(go env GOPATH)/bin`; adjust `ExecStart` below to match.
+
+## 2. Configure, enable and start
+
+The config file must exist before the service starts:
+
+```bash
+mkdir -p ~/.config/claude-code-router ~/.config/systemd/user
+curl -fsSL -o ~/.config/claude-code-router/config.yaml \
+  https://raw.githubusercontent.com/bborbe/claude-code-router/master/docs/config.example.yaml
+chmod 600 ~/.config/claude-code-router/config.yaml
+```
+
+Edit it and add your provider tokens (see [docs/config.md](config.md)). A token can also stay out of the file: write `token: "${NAME}"` and start the router from a small wrapper script that exports `NAME` from your password manager.
 
 Create `~/.config/systemd/user/claude-code-router.service`:
 
 ```ini
 [Unit]
-Description=Claude Code Router — local HTTP listener
-After=default.target
+Description=Claude Code Router
 
 [Service]
-Type=simple
-ExecStart=%h/go/bin/claude-code-router -listen 127.0.0.1:8788 -config-path %h/.claude-code-router/config.yaml -logtostderr -v=2
-Restart=on-failure
+ExecStart=%h/.local/bin/claude-code-router -listen 127.0.0.1:8788 -config-path %h/.config/claude-code-router/config.yaml -logtostderr -v=2
+Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
 ```
 
-**Notes:**
+`%h` expands to your home directory.
 
-- `%h` expands to the user's home directory — no need for absolute paths.
-- If `claude-code-router` is installed elsewhere, update the `ExecStart` path to match `command -v claude-code-router`.
-- The config file MUST exist before `systemctl --user enable --now` — copy [`docs/config.example.yaml`](../docs/config.example.yaml) and paste real provider tokens (see [docs/config.md](config.md)).
-
-## 2. Enable and start
-
-Reload systemd so it sees the new unit:
+Start it now and on every login:
 
 ```bash
 systemctl --user daemon-reload
-```
-
-Enable (start now + on every login):
-
-```bash
 systemctl --user enable --now claude-code-router.service
 ```
 
-If you log out frequently and want the service to keep running, enable user lingering:
+A user service stops when you log out and does not start at boot until you log in. To keep it running without a login, enable lingering:
 
 ```bash
 sudo loginctl enable-linger "$USER"
@@ -90,10 +98,10 @@ systemctl --user restart claude-code-router.service
 Reload config without restart (SIGHUP):
 
 ```bash
-kill -HUP $(pgrep claude-code-router)
+systemctl --user kill -s HUP claude-code-router.service
 ```
 
-Edits to `~/.claude-code-router/config.yaml` (provider/alias/token changes) are picked up by sending SIGHUP — the router re-reads, validates, and atomically swaps the active config without dropping in-flight requests. The process keeps its PID. On success the log shows `config reloaded old_providers=N new_providers=M`; a malformed config is rejected and the old config stays active. Use `systemctl --user restart` only for binary upgrades or `--listen` address changes (those aren't hot-reloadable).
+Edits to `~/.config/claude-code-router/config.yaml` (provider/alias/token changes) are picked up by sending SIGHUP — the router re-reads, validates, and atomically swaps the active config without dropping in-flight requests. The process keeps its PID. On success the log shows `config reloaded old_providers=N new_providers=M`; a malformed config is rejected and the old config stays active. Use `systemctl --user restart` only for binary upgrades or `--listen` address changes (those aren't hot-reloadable).
 
 Disable (prevent start on login):
 
@@ -141,10 +149,9 @@ Append the `clauder` shell function to your shell rc — see [the `clauder` sect
 
 ## 6. Upgrade flow
 
+Run `brew upgrade --cask claude-code-router`, or repeat the download from step 1. Then restart:
+
 ```bash
-cd $HOME/code/claude-code-router
-git pull
-make install
 systemctl --user restart claude-code-router.service
 ```
 
